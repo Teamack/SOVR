@@ -1,0 +1,22 @@
+{
+  "version": "3.0",
+  "primary": "A",
+  "nodes": {
+    "A": {
+      "role": "primary",
+      "script": "dev_agent_coordinator.py",
+      "name": "DevAgentNuclear"
+    },
+    "B": {
+      "role": "mirror",
+      "script": "dev_nuclear.py",
+      "name": "DevNuclearMirror"
+    },
+    "C": {
+      "role": "arbiter",
+      "script": "nuclear_dev.py",
+      "name": "DevClusterArbiter"
+    }
+  },
+  "last_updated": 1764381014.408828
+}

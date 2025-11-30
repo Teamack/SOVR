@@ -1,0 +1,14 @@
+[project]
+name = "sovr"
+version = "0.1.0"
+description = "SOVR – A self-rewriting AI-powered development engine"
+authors = [{name="Thomas McTigue"}]
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic",
+    "openai",
+    "rich",
+]
+
+[project.scripts]
+sovr = "app.__main__:main"
