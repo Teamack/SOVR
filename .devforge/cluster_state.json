@@ -1,6 +1,6 @@
 {
   "version": "3.0",
-  "primary": "A",
+  "primary": "C",
   "nodes": {
     "A": {
       "role": "primary",
@@ -18,5 +18,5 @@
       "name": "DevClusterArbiter"
     }
   },
-  "last_updated": 1764381014.408828
+  "last_updated": 1764488789.1975129
 }

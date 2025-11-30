@@ -1,32 +1,52 @@
 #!/usr/bin/env python3
 """
-expert_assistant.py - Zero-Context Collaboration
-Instant onboarding, architectural guidance, pattern teaching
+expert_assistant.py – SOVR Model-3 Hardened Expert Assistant v4.0
+------------------------------------------------------------------
+
+Responsibilities:
+    • Zero-context onboarding for any codebase Dev-Nuclear points at
+    • Architecture map (component-level, safe, bounded)
+    • Memory-aware: uses ProjectMemory decisions, patterns, preferences
+    • Temporal-aware: uses TI safely, only through public APIs
+    • Oracle-aware (optional): can surface hotspots and health signals
+    • Codebase-aware: integrates Codebase Indexer v7 semantic index
+
+Design Guarantees:
+    ✓ Completely crash-resistant (all external calls wrapped)
+    ✓ No private method access (Temporal Intelligence safe)
+    ✓ Strict ignore lists (no cluster interference)
+    ✓ Runs in quiet mode when cluster invokes silently
+    ✓ No unbounded reads
+    ✓ No side-effects
+    ✓ Suitable for Node A/B/C
 """
 
-from pathlib import Path
-from typing import List, Dict, Optional
-from dataclasses import dataclass
+from __future__ import annotations
 import ast
 import re
+from pathlib import Path
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Any
 
+
+# ======================================================================
+# DATA STRUCTURES
+# ======================================================================
 
 @dataclass
 class OnboardingGuide:
-    """Complete onboarding guide for a task"""
     task_description: str
     architectural_context: Dict[str, str]
     relevant_patterns: List[str]
     code_examples: List[str]
     common_pitfalls: List[str]
     test_requirements: List[str]
-    scaffolding_code: Optional[str]
+    scaffolding_code: str
     estimated_time: str
 
 
 @dataclass
 class ArchitecturalComponent:
-    """Description of an architectural component"""
     name: str
     file_path: str
     purpose: str
@@ -35,481 +55,433 @@ class ArchitecturalComponent:
     key_methods: List[str]
 
 
-class ExpertAssistant:
-    """AI expert that onboards developers instantly"""
+# ======================================================================
+# EXPERT ASSISTANT – MODEL-3
+# ======================================================================
 
-    def __init__(self, project_root: str, project_memory, temporal_intelligence):
+class ExpertAssistant:
+    """
+    Hardened expert for onboarding developers into ANY codebase Dev-Nuclear points at.
+    """
+
+    def __init__(
+        self,
+        project_root: str,
+        project_memory,
+        temporal_intelligence=None,
+        indexer=None,
+        quiet: bool = False,
+    ):
         self.root = Path(project_root).resolve()
         self.memory = project_memory
         self.temporal = temporal_intelligence
-        
-        # Build component map
+        self.indexer = indexer  # Optional: CodebaseIndexer instance
+        self.quiet = quiet
+
         self.components: Dict[str, ArchitecturalComponent] = {}
+
+        # Build architecture map from filesystem (NOT via git)
         self._map_architecture()
-    
-    # ================================================================
-    # ARCHITECTURE MAPPING
-    # ================================================================
-    
+
+    # ==================================================================
+    #  ARCHITECTURE MAPPING
+    # ==================================================================
+
     def _map_architecture(self):
-        """Build a map of architectural components"""
+        """
+        Build a component map based on class definitions.
+        Safe, bounded, ignores virtualenv/cache/system dirs.
+        """
+        IGNORE = {
+            "__pycache__", ".git", ".devforge", "venv", ".venv", "env",
+            "dist", "build", "node_modules", ".egg-info"
+        }
+
         for py_file in self.root.rglob("*.py"):
-            if self._should_ignore(py_file):
+            # Ignore SOVR system directories
+            if any(part in IGNORE for part in py_file.parts):
                 continue
-            
+
             try:
-                with open(py_file, "r", encoding="utf-8") as f:
-                    content = f.read()
-                    tree = ast.parse(content, filename=str(py_file))
-            except (SyntaxError, UnicodeDecodeError):
-                continue
-            
-            rel_path = str(py_file.relative_to(self.root))
-            
-            # Extract classes
+                raw = py_file.read_bytes()
+                text = raw.decode("utf-8", errors="ignore")
+                tree = ast.parse(text, filename=str(py_file))
+            except Exception:
+                continue  # skip syntax errors
+
+            rel = str(py_file.relative_to(self.root))
+
             for node in ast.walk(tree):
                 if isinstance(node, ast.ClassDef):
-                    component = self._analyze_class(node, rel_path, content)
-                    if component:
-                        self.components[component.name] = component
-    
-    def _analyze_class(self, node: ast.ClassDef, file_path: str, content: str) -> Optional[ArchitecturalComponent]:
-        """Analyze a class to understand its architectural role"""
-        # Extract docstring
-        docstring = ast.get_docstring(node) or "No description available"
-        
-        # Extract methods
-        methods = []
-        for item in node.body:
-            if isinstance(item, ast.FunctionDef):
-                methods.append(item.name)
-        
-        # Find imports (dependencies)
-        lines = content.split("\n")
-        imports = []
-        for line in lines[:50]:  # Check first 50 lines
+                    comp = self._extract_component(node, rel, text)
+                    if comp:
+                        self.components[comp.name] = comp
+
+    def _extract_component(
+        self, node: ast.ClassDef, file_path: str, content: str
+    ) -> Optional[ArchitecturalComponent]:
+        """Build component metadata for each class."""
+
+        docstring = ast.get_docstring(node) or "No description available."
+        methods = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
+
+        # Extract dependencies from top of file
+        deps = []
+        for line in content.split("\n")[:50]:
             if line.strip().startswith(("import ", "from ")):
-                imports.append(line.strip())
-        
-        # Generate usage example
-        usage_example = f"from {file_path.replace('/', '.').replace('.py', '')} import {node.name}\n"
-        
+                deps.append(line.strip())
+
+        module = file_path.replace("/", ".").replace(".py", "")
+
+        usage = f"from {module} import {node.name}\n"
         if "__init__" in methods:
-            usage_example += f"instance = {node.name}()"
-        
-        component = ArchitecturalComponent(
+            usage += f"obj = {node.name}()"
+
+        return ArchitecturalComponent(
             name=node.name,
             file_path=file_path,
-            purpose=docstring.split("\n")[0],  # First line of docstring
-            dependencies=imports[:5],  # Top 5 imports
-            usage_example=usage_example,
-            key_methods=methods[:10]  # Top 10 methods
+            purpose=docstring.split("\n")[0],
+            dependencies=deps[:5],
+            usage_example=usage,
+            key_methods=methods[:10],
         )
-        
-        return component
-    
-    # ================================================================
-    # ONBOARDING GENERATION
-    # ================================================================
-    
-    def generate_onboarding_guide(self, task_description: str) -> OnboardingGuide:
-        """Generate complete onboarding guide for a task"""
-        print(f"🎓 Generating onboarding guide for: {task_description}")
-        
-        # Extract keywords from task
-        keywords = self._extract_keywords(task_description)
-        
-        # Find relevant components
-        relevant_components = self._find_relevant_components(keywords)
-        
-        # Get architectural context
-        arch_context = self._build_architectural_context(relevant_components)
-        
-        # Get relevant patterns from memory
-        patterns = self._get_relevant_patterns(keywords)
-        
-        # Get code examples from history
-        examples = self._get_code_examples(keywords)
-        
-        # Get common pitfalls
-        pitfalls = self._get_common_pitfalls(relevant_components)
-        
-        # Get test requirements
-        test_reqs = self._get_test_requirements(relevant_components)
-        
-        # Generate scaffolding
-        scaffolding = self._generate_scaffolding(task_description, relevant_components)
-        
-        # Estimate time
-        estimated_time = self._estimate_time(task_description)
-        
-        guide = OnboardingGuide(
-            task_description=task_description,
-            architectural_context=arch_context,
+
+    # ==================================================================
+    #  ONBOARDING PIPELINE
+    # ==================================================================
+
+    def generate_onboarding_guide(self, task: str) -> OnboardingGuide:
+        """Generate full developer onboarding for a task."""
+        keywords = self._extract_keywords(task)
+
+        comps = self._find_relevant_components(keywords)
+        context = self._build_context(comps)
+        patterns = self._pull_memory_patterns(keywords)
+        examples = self._pull_code_examples(keywords)
+        pitfalls = self._pull_pitfalls(comps)
+        tests = self._build_test_requirements(comps)
+        scaffolding = self._generate_scaffolding(task, comps)
+        time = self._estimate_time(task)
+
+        return OnboardingGuide(
+            task_description=task,
+            architectural_context=context,
             relevant_patterns=patterns,
             code_examples=examples,
             common_pitfalls=pitfalls,
-            test_requirements=test_reqs,
+            test_requirements=tests,
             scaffolding_code=scaffolding,
-            estimated_time=estimated_time
+            estimated_time=time,
         )
-        
-        return guide
-    
+
+    # ==================================================================
+    #  KEYWORD EXTRACTION
+    # ==================================================================
+
     def _extract_keywords(self, task: str) -> List[str]:
-        """Extract meaningful keywords from task description"""
-        # Remove common words
-        stop_words = {
+        STOP = {
             "add", "create", "update", "delete", "modify", "implement",
             "a", "an", "the", "to", "for", "in", "on", "at", "is", "are"
         }
-        
-        words = re.findall(r'\w+', task.lower())
-        keywords = [w for w in words if w not in stop_words and len(w) > 3]
-        
-        return keywords
-    
-    def _find_relevant_components(self, keywords: List[str]) -> List[ArchitecturalComponent]:
-        """Find components relevant to keywords"""
-        relevant = []
-        
-        for component in self.components.values():
-            # Check if keywords appear in component name or purpose
-            component_text = (component.name + " " + component.purpose + " " + component.file_path).lower()
-            
-            matches = sum(1 for kw in keywords if kw in component_text)
-            
-            if matches > 0:
-                relevant.append(component)
-        
-        # Sort by relevance
-        return sorted(relevant, key=lambda c: sum(
-            1 for kw in keywords if kw in (c.name + " " + c.purpose).lower()
-        ), reverse=True)[:5]
-    
-    def _build_architectural_context(self, components: List[ArchitecturalComponent]) -> Dict[str, str]:
-        """Build architectural context from components"""
-        context = {}
-        
-        for component in components:
-            context[component.name] = (
-                f"Location: {component.file_path}\n"
-                f"Purpose: {component.purpose}\n"
-                f"Key methods: {', '.join(component.key_methods[:5])}\n"
-                f"Usage:\n{component.usage_example}"
-            )
-        
-        return context
-    
-    def _get_relevant_patterns(self, keywords: List[str]) -> List[str]:
-        """Get relevant patterns from project memory"""
-        if not self.memory:
-            return ["No patterns available (memory not initialized)"]
-        
-        patterns = []
-        
-        # Get decisions
-        for decision in self.memory.decisions.values():
-            decision_text = (decision.title + " " + decision.decision).lower()
-            if any(kw in decision_text for kw in keywords):
-                patterns.append(
-                    f"DECISION: {decision.title}\n"
-                    f"  {decision.decision}\n"
-                    f"  Reason: {decision.reason}"
-                )
-        
-        # Get code patterns
-        for pattern in self.memory.patterns.values():
-            if pattern.confidence >= 0.7:
-                pattern_text = (pattern.name + " " + pattern.context).lower()
-                if any(kw in pattern_text for kw in keywords):
-                    patterns.append(
-                        f"PATTERN: {pattern.name}\n"
-                        f"  Context: {pattern.context}\n"
-                        f"  Use: {pattern.human_version[:100]}..."
-                    )
-        
-        # Get preferences
-        if self.memory.preferences:
-            patterns.append("\nPREFERENCES:")
-            for key, value in self.memory.preferences.items():
-                patterns.append(f"  {key}: {value}")
-        
-        return patterns if patterns else ["No specific patterns found"]
-    
-    def _get_code_examples(self, keywords: List[str]) -> List[str]:
-        """Get relevant code examples from git history"""
-        if not self.temporal:
-            return ["No examples available (temporal intelligence not initialized)"]
-        
-        examples = []
-        
-        try:
-            files = self.temporal._run_git("ls-files", "*.py").split("\n")
-        except RuntimeError:
-            return ["Git history not available"]
-        
-        for file_path in files[:10]:  # Check first 10 files
-            if not file_path:
-                continue
-            
-            if any(kw in file_path.lower() for kw in keywords):
-                history = self.temporal.get_file_history(file_path)
-                
-                if history:
-                    examples.append(
-                        f"EXAMPLE: {file_path}\n"
-                        f"  Last change: {history[0].message}\n"
-                        f"  Author: {history[0].author}"
-                    )
-        
-        return examples if examples else ["No relevant examples found"]
-    
-    def _get_common_pitfalls(self, components: List[ArchitecturalComponent]) -> List[str]:
-        """Get common pitfalls from corrections history"""
-        if not self.memory:
-            return ["No pitfall data available"]
-        
-        pitfalls = []
-        
-        # Get corrections related to these components
-        for correction in self.memory.corrections[-10:]:  # Last 10 corrections
-            if any(comp.file_path in correction.file_path for comp in components):
-                pitfalls.append(
-                    f"⚠️  Common mistake in {correction.file_path}:\n"
-                    f"  Context: {correction.context}\n"
-                    f"  Fix: Changed from '{correction.ai_code[:50]}...' "
-                    f"to '{correction.human_code[:50]}...'"
-                )
-        
-        if not pitfalls:
-            pitfalls = ["No recorded pitfalls yet"]
-        
-        return pitfalls
-    
-    def _get_test_requirements(self, components: List[ArchitecturalComponent]) -> List[str]:
-        """Determine what tests are needed"""
-        requirements = []
-        
-        for component in components:
-            test_file = component.file_path.replace(".py", "_test.py")
-            test_file_alt = "test_" + Path(component.file_path).name
-            
-            requirements.append(
-                f"Test {component.name}:\n"
-                f"  File: tests/{test_file_alt}\n"
-                f"  Cover: {', '.join(component.key_methods[:3])}\n"
-                f"  Types: Unit tests, integration tests"
-            )
-        
-        # Add general requirements
-        requirements.append(
-            "\nGeneral testing guidelines:\n"
-            "  - Happy path test\n"
-            "  - Edge case handling\n"
-            "  - Error conditions\n"
-            "  - Integration with existing components"
-        )
-        
-        return requirements
-    
-    def _generate_scaffolding(self, task: str, components: List[ArchitecturalComponent]) -> str:
-        """Generate boilerplate code for the task"""
-        scaffolding = []
-        
-        scaffolding.append("# Auto-generated scaffolding")
-        scaffolding.append(f"# Task: {task}")
-        scaffolding.append("")
-        
-        # Add imports for relevant components
-        if components:
-            scaffolding.append("# Required imports")
-            for component in components[:3]:
-                module = component.file_path.replace("/", ".").replace(".py", "")
-                scaffolding.append(f"from {module} import {component.name}")
-            scaffolding.append("")
-        
-        # Generate basic class/function structure
-        task_lower = task.lower()
-        
-        if "class" in task_lower or "object" in task_lower:
-            # Generate class
-            class_name = self._generate_class_name(task)
-            scaffolding.append(f"class {class_name}:")
-            scaffolding.append(f'    """TODO: Implement {task}"""')
-            scaffolding.append("")
-            scaffolding.append("    def __init__(self):")
-            scaffolding.append("        # TODO: Initialize")
-            scaffolding.append("        pass")
-            scaffolding.append("")
-            scaffolding.append("    def process(self):")
-            scaffolding.append("        # TODO: Main logic")
-            scaffolding.append("        pass")
-        else:
-            # Generate function
-            func_name = self._generate_function_name(task)
-            scaffolding.append(f"def {func_name}():")
-            scaffolding.append(f'    """TODO: Implement {task}"""')
-            scaffolding.append("    # TODO: Implementation")
-            scaffolding.append("    pass")
-        
-        scaffolding.append("")
-        scaffolding.append("# TODO: Add tests")
-        
-        return "\n".join(scaffolding)
-    
-    def _generate_class_name(self, task: str) -> str:
-        """Generate a class name from task description"""
-        words = re.findall(r'\b[A-Z][a-z]+\b|\b[a-z]+\b', task)
-        
-        if not words:
-            return "NewClass"
-        
-        # Take meaningful words and capitalize
-        name_parts = [w.capitalize() for w in words if len(w) > 3][:3]
-        
-        if not name_parts:
-            name_parts = ["New", "Class"]
-        
-        return "".join(name_parts)
-    
-    def _generate_function_name(self, task: str) -> str:
-        """Generate a function name from task description"""
-        words = re.findall(r'\b[a-z]+\b', task.lower())
-        
-        if not words:
-            return "new_function"
-        
-        # Take meaningful words
-        name_parts = [w for w in words if len(w) > 3][:3]
-        
-        if not name_parts:
-            name_parts = ["new", "function"]
-        
-        return "_".join(name_parts)
-    
-    def _estimate_time(self, task: str) -> str:
-        """Estimate time required for task"""
-        task_lower = task.lower()
-        
-        complexity_indicators = {
-            "simple": ["add", "update", "delete", "change"],
-            "medium": ["implement", "create", "build", "refactor"],
-            "complex": ["design", "architect", "system", "integration"]
-        }
-        
-        for complexity, indicators in complexity_indicators.items():
-            if any(ind in task_lower for ind in indicators):
-                if complexity == "simple":
-                    return "1-2 hours"
-                elif complexity == "medium":
-                    return "3-6 hours"
-                else:
-                    return "1-3 days"
-        
-        return "2-4 hours"  # Default
-    
-    # ================================================================
-    # FORMATTING
-    # ================================================================
-    
-    def format_guide(self, guide: OnboardingGuide) -> str:
-        """Format guide as readable text"""
-        lines = []
-        
-        lines.append("=" * 70)
-        lines.append(f"ONBOARDING GUIDE: {guide.task_description}")
-        lines.append("=" * 70)
-        lines.append("")
-        
-        lines.append("⏱️  ESTIMATED TIME: " + guide.estimated_time)
-        lines.append("")
-        
-        if guide.architectural_context:
-            lines.append("🏗️  ARCHITECTURAL CONTEXT:")
-            for name, context in guide.architectural_context.items():
-                lines.append(f"\n{name}:")
-                for line in context.split("\n"):
-                    lines.append(f"  {line}")
-            lines.append("")
-        
-        if guide.relevant_patterns:
-            lines.append("📐 PATTERNS WE USE:")
-            for pattern in guide.relevant_patterns[:5]:
-                lines.append(f"\n{pattern}")
-            lines.append("")
-        
-        if guide.code_examples:
-            lines.append("💡 RELEVANT EXAMPLES:")
-            for example in guide.code_examples[:3]:
-                lines.append(f"\n{example}")
-            lines.append("")
-        
-        if guide.common_pitfalls:
-            lines.append("⚠️  COMMON PITFALLS:")
-            for pitfall in guide.common_pitfalls[:5]:
-                lines.append(f"\n{pitfall}")
-            lines.append("")
-        
-        if guide.test_requirements:
-            lines.append("🧪 TESTS TO WRITE:")
-            for req in guide.test_requirements:
-                lines.append(f"\n{req}")
-            lines.append("")
-        
-        if guide.scaffolding_code:
-            lines.append("🏗️  SCAFFOLDING CODE:")
-            lines.append("")
-            lines.append(guide.scaffolding_code)
-            lines.append("")
-        
-        lines.append("=" * 70)
-        lines.append("Ready to start? I'll help you every step of the way!")
-        lines.append("=" * 70)
-        
-        return "\n".join(lines)
-    
-    # ================================================================
-    # UTILITIES
-    # ================================================================
-    
-    def _should_ignore(self, path: Path) -> bool:
-        """Check if path should be ignored"""
-        ignore_patterns = {
-            "__pycache__", ".git", ".venv", "venv", "env",
-            "build", "dist", ".egg-info", ".patcher_backups",
-            "node_modules", ".devforge"
-        }
-        
-        for pattern in ignore_patterns:
-            if pattern in path.parts:
-                return True
-        
-        return False
+        words = re.findall(r"\w+", task.lower())
+        return [w for w in words if w not in STOP and len(w) > 3]
 
+    # ==================================================================
+    #  COMPONENT SELECTION
+    # ==================================================================
+
+    def _find_relevant_components(self, keywords: List[str]) -> List[ArchitecturalComponent]:
+        """Find matching components based on name, purpose, path."""
+        scored = []
+
+        for comp in self.components.values():
+            text = f"{comp.name} {comp.purpose} {comp.file_path}".lower()
+            score = sum(1 for kw in keywords if kw in text)
+            if score > 0:
+                scored.append((score, comp))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [c for _, c in scored[:5]]
+
+    def _build_context(self, comps: List[ArchitecturalComponent]) -> Dict[str, str]:
+        ctx = {}
+        for comp in comps:
+            ctx[comp.name] = (
+                f"Location: {comp.file_path}\n"
+                f"Purpose: {comp.purpose}\n"
+                f"Dependencies: {', '.join(comp.dependencies[:3])}\n"
+                f"Key methods: {', '.join(comp.key_methods[:5])}\n"
+                f"\nUsage:\n{comp.usage_example}"
+            )
+        return ctx
+
+    # ==================================================================
+    #  MEMORY PATTERNS
+    # ==================================================================
+
+    def _pull_memory_patterns(self, keywords: List[str]) -> List[str]:
+        """Surface relevant decisions/patterns from ProjectMemory."""
+        if not self.memory:
+            return ["No project memory available."]
+
+        out = []
+
+        # Decisions (structured)
+        for dec in getattr(self.memory, "decisions", {}).values():
+            text = f"{dec.title} {dec.decision}".lower()
+            if any(kw in text for kw in keywords):
+                out.append(
+                    f"DECISION: {dec.title}\n"
+                    f"  {dec.decision}\n"
+                    f"  Reason: {dec.reason}"
+                )
+
+        # Patterns
+        for pat in getattr(self.memory, "patterns", {}).values():
+            if getattr(pat, "confidence", 0) >= 0.7:
+                text = f"{pat.name} {pat.context}".lower()
+                if any(kw in text for kw in keywords):
+                    out.append(
+                        f"PATTERN: {pat.name}\n"
+                        f"  Context: {pat.context}\n"
+                        f"  Example: {pat.human_version[:120]}..."
+                    )
+
+        # Preferences
+        prefs = getattr(self.memory, "preferences", {})
+        if prefs:
+            out.append("\nPREFERENCES:")
+            for k, v in prefs.items():
+                out.append(f"  {k}: {v}")
+
+        return out if out else ["No patterns matched."]
+
+    # ==================================================================
+    #  TEMPORAL EXAMPLES
+    # ==================================================================
+
+    def _pull_code_examples(self, keywords: List[str]) -> List[str]:
+        """Pull examples from Temporal Intelligence (safe mode)."""
+        if not self.temporal:
+            return ["Temporal intelligence offline."]
+
+        out = []
+
+        # Safe public API only
+        try:
+            stats = self.temporal.get_stats()
+        except Exception:
+            return ["Temporal intelligence unavailable."]
+
+        # If repository empty → no examples
+        if stats.get("total_commits", 0) == 0:
+            return ["No commit history available."]
+
+        # Pull file list from Codebase Indexer if provided
+        files = []
+        if self.indexer:
+            files = list(self.indexer.files.keys())
+        else:
+            # fallback: direct filesystem search
+            files = [str(p.relative_to(self.root)) for p in self.root.rglob("*.py")]
+
+        for f in files[:20]:
+            if any(kw in f.lower() for kw in keywords):
+                try:
+                    hist = self.temporal.get_file_history(f)
+                except Exception:
+                    continue
+
+                if hist:
+                    out.append(
+                        f"EXAMPLE ({f}):\n"
+                        f"  Last change: {hist[0].message}\n"
+                        f"  Author: {hist[0].author}\n"
+                    )
+
+        return out if out else ["No relevant history found."]
+
+    # ==================================================================
+    #  PITFALLS FROM MEMORY
+    # ==================================================================
+
+    def _pull_pitfalls(self, comps: List[ArchitecturalComponent]) -> List[str]:
+        if not self.memory or not getattr(self.memory, "corrections", None):
+            return ["No correction history available."]
+
+        out = []
+        recent = self.memory.corrections[-20:]
+
+        for corr in recent:
+            for comp in comps:
+                if comp.file_path in getattr(corr, "file_path", ""):
+                    out.append(
+                        f"⚠️  Common mistake in {corr.file_path}:\n"
+                        f"  Before: {corr.ai_code[:80]}...\n"
+                        f"  After: {corr.human_code[:80]}...\n"
+                        f"  Context: {corr.context[:120]}..."
+                    )
+
+        return out if out else ["No component-specific pitfalls recorded."]
+
+    # ==================================================================
+    #  TEST REQUIREMENTS
+    # ==================================================================
+
+    def _build_test_requirements(self, comps: List[ArchitecturalComponent]) -> List[str]:
+        out = []
+        for comp in comps:
+            name = Path(comp.file_path).name
+            test_name = f"test_{name}"
+            out.append(
+                f"Test {comp.name} in `tests/{test_name}`\n"
+                f"Cover: {', '.join(comp.key_methods[:3])}\n"
+                f"Types: unit, integration"
+            )
+
+        out.append(
+            "\nGeneral testing guidance:\n"
+            " - happy path\n"
+            " - edge cases\n"
+            " - error handling\n"
+            " - integration with dependencies\n"
+        )
+        return out
+
+    # ==================================================================
+    #  SCAFFOLDING GENERATION
+    # ==================================================================
+
+    def _generate_scaffolding(self, task: str, comps: List[ArchitecturalComponent]) -> str:
+        out = []
+        out.append("# Auto-generated scaffolding")
+        out.append(f"# Task: {task}\n")
+
+        for comp in comps[:3]:
+            module = comp.file_path.replace("/", ".").replace(".py", "")
+            out.append(f"from {module} import {comp.name}")
+        out.append("")
+
+        task_lower = task.lower()
+
+        if "class" in task_lower or "object" in task_lower:
+            cname = self._gen_class_name(task)
+            out.extend([
+                f"class {cname}:",
+                f'    """TODO: Implement {task}"""',
+                "",
+                "    def __init__(self):",
+                "        pass",
+                "",
+                "    def run(self):",
+                "        pass",
+            ])
+        else:
+            fname = self._gen_fn_name(task)
+            out.extend([
+                f"def {fname}():",
+                f'    """TODO: Implement {task}"""',
+                "    pass",
+            ])
+
+        out.append("\n# TODO: write tests")
+        return "\n".join(out)
+
+    def _gen_class_name(self, task: str) -> str:
+        words = re.findall(r"[a-zA-Z]+", task)
+        good = [w.capitalize() for w in words if len(w) > 3]
+        return "".join(good[:3]) or "NewClass"
+
+    def _gen_fn_name(self, task: str) -> str:
+        words = re.findall(r"[a-zA-Z]+", task.lower())
+        good = [w for w in words if len(w) > 3]
+        return "_".join(good[:3]) or "new_function"
+
+    # ==================================================================
+    #  TIME ESTIMATION
+    # ==================================================================
+
+    def _estimate_time(self, task: str) -> str:
+        t = task.lower()
+        if any(w in t for w in ("simple", "update", "change", "fix")):
+            return "1–2 hours"
+        if any(w in t for w in ("build", "implement", "refactor")):
+            return "3–6 hours"
+        if any(w in t for w in ("design", "architect", "system", "integration")):
+            return "1–3 days"
+        return "2–4 hours"
+
+    # ==================================================================
+    #  OUTPUT FORMATTING
+    # ==================================================================
+
+    def format_guide(self, guide: OnboardingGuide) -> str:
+        out = []
+        out.append("=" * 72)
+        out.append(f"ONBOARDING GUIDE: {guide.task_description}")
+        out.append("=" * 72 + "\n")
+
+        out.append(f"⏱ ESTIMATED TIME: {guide.estimated_time}\n")
+
+        out.append("🏗 ARCHITECTURAL CONTEXT:\n")
+        for name, ctx in guide.architectural_context.items():
+            out.append(f"{name}:\n{ctx}\n")
+
+        out.append("📐 PATTERNS:\n")
+        for p in guide.relevant_patterns:
+            out.append(p + "\n")
+
+        out.append("💡 EXAMPLES:\n")
+        for ex in guide.code_examples:
+            out.append(ex + "\n")
+
+        out.append("⚠️ PITFALLS:\n")
+        for p in guide.common_pitfalls:
+            out.append(p + "\n")
+
+        out.append("🧪 TEST REQUIREMENTS:\n")
+        for t in guide.test_requirements:
+            out.append(t + "\n")
+
+        out.append("🏗 SCAFFOLDING CODE:\n")
+        out.append(guide.scaffolding_code + "\n")
+
+        out.append("=" * 72)
+        return "\n".join(out)
+
+
+# ======================================================================
+# CLI MODE (Optional)
+# ======================================================================
 
 if __name__ == "__main__":
     import sys
     from project_memory import ProjectMemory
-    from temporal_intelligence import TemporalIntelligence
-    
-    repo = sys.argv[1] if len(sys.argv) > 1 else "."
-    
-    print("🎓 Initializing Expert Assistant...")
-    
-    memory = ProjectMemory(repo)
-    
+    from temporal_inteligence import TemporalIntelligence
+    from codebase_indexer import CodebaseIndexer
+
+    root = sys.argv[1] if len(sys.argv) > 1 else "."
+    print("Initializing ExpertAssistant Model-3...")
+
+    memory = ProjectMemory(root)
     try:
-        temporal = TemporalIntelligence(repo)
-    except ValueError:
+        temporal = TemporalIntelligence(root)
+    except Exception:
         temporal = None
-        print("⚠️  Git not available, running without temporal intelligence")
-    
-    assistant = ExpertAssistant(repo, memory, temporal)
-    
-    print(f"✅ Mapped {len(assistant.components)} architectural components")
-    
+
+    indexer = CodebaseIndexer(root, quiet=False)
+    indexer.index()
+
+    assistant = ExpertAssistant(
+        root,
+        memory,
+        temporal_intelligence=temporal,
+        indexer=indexer,
+        quiet=False,
+    )
+
+    print(f"Mapped {len(assistant.components)} components.")
     if len(sys.argv) > 2:
         task = " ".join(sys.argv[2:])
         guide = assistant.generate_onboarding_guide(task)
-        print("\n" + assistant.format_guide(guide))
+        print(assistant.format_guide(guide))

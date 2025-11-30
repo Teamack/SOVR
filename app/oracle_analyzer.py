@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-oracle_analyzer.py v3.1 – Hardened Oracle Engine for SOVR Model-3
------------------------------------------------------------------
+oracle_analyzer.py v4.0 – Root-Scoped Oracle Engine for SOVR Model-3
+--------------------------------------------------------------------
 
 Purposes:
-    • Static analysis
+    • Static analysis across an arbitrary project root
     • Performance heuristics
     • Security hazard detection
     • Cyclomatic complexity analysis
@@ -14,11 +14,13 @@ Purposes:
     • Trend calculation via cached historical data
     • Zero LLM calls, zero side-effects, safe for offline agents
 
-This module must:
-    - NEVER mutate project code
-    - NEVER print unless directly invoked as a CLI tool
-    - ALWAYS run safely under Dev-Nuclear in quiet or non-quiet modes
-    - ALWAYS isolate failures and keep going
+Design guarantees:
+    - Oracle scans **from the provided project_root downwards** (root → all subdirs)
+    - Dev-Nuclear can point Oracle at ANY codebase by passing the correct root
+    - NEVER mutates project code
+    - NEVER prints unless directly invoked as a CLI tool
+    - ALWAYS runs safely under Dev-Nuclear in quiet or non-quiet modes
+    - ALWAYS isolates failures and keeps going
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ from typing import Dict, List, Optional
 @dataclass
 class Issue:
     severity: str             # CRITICAL / WARNING / INFO
-    category: str             # performance, security, smell, duplication, complexity, dependency
+    category: str             # performance, security, smell, duplication, complexity, dependency, oracle
     file_path: str
     line_number: Optional[int]
     title: str
@@ -64,10 +66,21 @@ class HealthReport:
 # ======================================================================
 
 class OracleAnalyzer:
-    """Static analysis intelligence engine for SOVR."""
+    """
+    Static analysis intelligence engine for SOVR.
+
+    IMPORTANT:
+      - `project_root` is ALWAYS the root of the codebase to scan.
+      - Oracle never assumes its own file location is the root.
+      - If Dev-Nuclear points at another repo, Oracle scans THAT tree.
+    """
 
     def __init__(self, project_root: str):
+        # This is the ONLY point where "root" is defined.
+        # Dev-Nuclear must pass the correct project path here.
         self.root = Path(project_root).resolve()
+
+        # Cache lives INSIDE that root, under .devforge/
         self.cache_dir = self.root / ".devforge" / "oracle_cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -102,7 +115,7 @@ class OracleAnalyzer:
             score=score,
             issues=sorted(
                 self.issues,
-                key=lambda i: {"CRITICAL": 0, "WARNING": 1, "INFO": 2}[i.severity],
+                key=lambda i: {"CRITICAL": 0, "WARNING": 1, "INFO": 2}.get(i.severity, 3),
             ),
             metrics=self.metrics,
             trends=trends,
@@ -122,10 +135,11 @@ class OracleAnalyzer:
         try:
             fn()
         except Exception as e:
+            # Internal oracle failure should never kill the host.
             self._issue(
                 severity="WARNING",
                 category="oracle",
-                file="N/A",
+                file_path="N/A",
                 line=None,
                 title=f"Oracle internal failure in {fn.__name__}",
                 description=str(e),
@@ -148,25 +162,34 @@ class OracleAnalyzer:
             rel = str(py_file.relative_to(self.root))
 
             for node in ast.walk(tree):
+                # Deep nested loops
                 if isinstance(node, ast.For):
                     depth = sum(1 for n in ast.walk(node) if isinstance(n, ast.For))
                     if depth >= 3:
                         self._issue(
-                            "WARNING", "performance", rel, node.lineno,
+                            "WARNING",
+                            "performance",
+                            rel,
+                            getattr(node, "lineno", None),
                             "Deep nested loops",
                             f"Detected {depth} nested loops under a 'for' statement.",
                             "Refactor algorithm to avoid O(n^3) paths.",
-                            False, "HIGH",
+                            False,
+                            "HIGH",
                         )
 
+                # += in loops (string churn problem)
                 if isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
-                    # += inside loops, expensive string building
                     self._issue(
-                        "INFO", "performance", rel, node.lineno,
+                        "INFO",
+                        "performance",
+                        rel,
+                        getattr(node, "lineno", None),
                         "String concatenation inside loop",
                         "Using `+=` inside loops for string building is slow.",
-                        "Use `list.append()` then `''.join(list)`.",
-                        True, "MEDIUM",
+                        "Use list.append() then ''.join(list).",
+                        True,
+                        "MEDIUM",
                     )
 
     # ==================================================================
@@ -194,14 +217,28 @@ class OracleAnalyzer:
             lines = txt.split("\n")
 
             for regex, title, severity in patterns:
+                try:
+                    compiled = re.compile(regex)
+                except re.error:
+                    continue
+
                 for lineno, line in enumerate(lines, 1):
-                    if re.search(regex, line):
-                        self._issue(
-                            severity, "security", rel, lineno,
-                            title, f"Detected: {line.strip()}",
-                            "Remove or sanitize this usage.",
-                            False, "HIGH",
-                        )
+                    try:
+                        if compiled.search(line):
+                            self._issue(
+                                severity,
+                                "security",
+                                rel,
+                                lineno,
+                                title,
+                                f"Detected: {line.strip()}",
+                                "Remove or sanitize this usage.",
+                                False,
+                                "HIGH",
+                            )
+                    except Exception:
+                        # Never let a bad regex or bad line kill the loop
+                        continue
 
     # ==================================================================
     # DUPLICATION
@@ -210,8 +247,9 @@ class OracleAnalyzer:
     def _analyze_code_duplication(self):
         """
         Detect repeated blocks (5 lines minimum, >50 chars).
+        Root-down across the entire project_root tree.
         """
-        block_map = {}
+        block_map: Dict[int, List[tuple]] = {}
 
         for py_file in self._safe_scan():
             try:
@@ -221,7 +259,6 @@ class OracleAnalyzer:
 
             rel = str(py_file.relative_to(self.root))
 
-            # Sliding window of 5-line blocks
             for i in range(len(lines) - 4):
                 block = "\n".join(lines[i : i + 5]).strip()
                 if len(block) < 50:
@@ -230,15 +267,19 @@ class OracleAnalyzer:
                 h = hash(block)
                 block_map.setdefault(h, []).append((rel, i + 1))
 
-        for h, occurrences in block_map.items():
-            if len(occurrences) > 1:
-                files = ", ".join(f"{f}:{ln}" for f, ln in occurrences[:3])
+        for h, occ in block_map.items():
+            if len(occ) > 1:
+                locs = ", ".join(f"{p}:{ln}" for p, ln in occ[:3])
                 self._issue(
-                    "INFO", "duplication", occurrences[0][0], occurrences[0][1],
-                    f"Duplicated logic block ({len(occurrences)} occurrences)",
-                    f"Appears in: {files}",
+                    "INFO",
+                    "duplication",
+                    occ[0][0],
+                    occ[0][1],
+                    f"Duplicated logic block ({len(occ)} occurrences)",
+                    f"Appears in: {locs}",
                     "Refactor shared logic into a helper.",
-                    False, "MEDIUM",
+                    False,
+                    "MEDIUM",
                 )
 
     # ==================================================================
@@ -256,17 +297,21 @@ class OracleAnalyzer:
 
             for node in ast.walk(tree):
                 if isinstance(node, ast.FunctionDef):
-                    start = node.lineno
-                    end = getattr(node, "end_lineno", node.lineno)
+                    start = getattr(node, "lineno", 0)
+                    end = getattr(node, "end_lineno", start)
                     length = max(0, end - start)
 
                     if length > 50:
                         self._issue(
-                            "WARNING", "smell", rel, node.lineno,
+                            "WARNING",
+                            "smell",
+                            rel,
+                            getattr(node, "lineno", None),
                             f"Long function `{node.name}`",
                             f"Function body spans {length} lines.",
                             "Split into smaller, cohesive units.",
-                            False, "MEDIUM",
+                            False,
+                            "MEDIUM",
                         )
 
     # ==================================================================
@@ -289,11 +334,13 @@ class OracleAnalyzer:
                         self._issue(
                             "WARNING" if score > 15 else "INFO",
                             "complexity",
-                            rel, node.lineno,
+                            rel,
+                            getattr(node, "lineno", None),
                             f"High cyclomatic complexity ({score})",
                             f"Function `{node.name}` contains deeply nested logic.",
                             "Flatten logic or split into helper functions.",
-                            False, "MEDIUM",
+                            False,
+                            "MEDIUM",
                         )
 
     def _cyclomatic(self, node) -> int:
@@ -302,14 +349,21 @@ class OracleAnalyzer:
             if isinstance(child, (ast.If, ast.For, ast.While, ast.Try, ast.ExceptHandler)):
                 score += 1
             if isinstance(child, ast.BoolOp):
-                score += len(child.values) - 1
+                score += max(0, len(child.values) - 1)
         return score
 
     # ==================================================================
-    # DEPENDENCY ANALYSIS
+    # DEPENDENCY SCAN
     # ==================================================================
 
     def _analyze_dependencies(self):
+        """
+        Analyze requirements.txt in the PROVIDED root.
+
+        This means:
+          - If Dev-Nuclear points Oracle at some OTHER project that has its own
+            requirements.txt, Oracle honors that, not SOVR's.
+        """
         req = self.root / "requirements.txt"
         if not req.exists():
             return
@@ -318,7 +372,7 @@ class OracleAnalyzer:
             declared = {
                 ln.split("==")[0].strip()
                 for ln in req.read_text("utf-8", errors="ignore").split("\n")
-                if ln.strip() and not ln.startswith("#")
+                if ln.strip() and not ln.strip().startswith("#")
             }
         except Exception:
             declared = set()
@@ -342,11 +396,15 @@ class OracleAnalyzer:
         unused = declared - used
         for dep in sorted(unused):
             self._issue(
-                "INFO", "dependency", "requirements.txt", None,
+                "INFO",
+                "dependency",
+                "requirements.txt",
+                None,
                 f"Unused dependency `{dep}`",
-                f"Declared but never imported.",
+                "Declared but never imported.",
                 "Remove from requirements.",
-                True, "LOW",
+                True,
+                "LOW",
             )
 
     # ==================================================================
@@ -375,7 +433,7 @@ class OracleAnalyzer:
             "lines": total_lines,
             "functions": total_funcs,
             "classes": total_classes,
-            "avg_lines_per_file": total_lines / len(files) if files else 0,
+            "avg_lines_per_file": total_lines / len(files) if files else 0.0,
             "critical": sum(i.severity == "CRITICAL" for i in self.issues),
             "warnings": sum(i.severity == "WARNING" for i in self.issues),
             "info": sum(i.severity == "INFO" for i in self.issues),
@@ -398,7 +456,7 @@ class OracleAnalyzer:
             return {"overall": "stable", "score": "stable"}
 
         try:
-            prev = json.loads(file.read_text())
+            prev = json.loads(file.read_text(encoding="utf-8"))
         except Exception:
             return {"overall": "stable", "score": "stable"}
 
@@ -417,7 +475,7 @@ class OracleAnalyzer:
     # ==================================================================
 
     def _generate_recommendations(self) -> List[str]:
-        recs = []
+        recs: List[str] = []
 
         if any(i.severity == "CRITICAL" for i in self.issues):
             recs.append("Resolve critical security issues immediately.")
@@ -438,15 +496,38 @@ class OracleAnalyzer:
     # ==================================================================
 
     def _safe_scan(self):
-        """Yield all safe, non-ignored .py files."""
+        """
+        Yield all safe, non-ignored .py files under the PROVIDED root.
+
+        This is the heart of “scan root down” behavior.
+
+        It walks:
+            self.root.rglob("*.py")
+
+        and ignores common build / cache / virtualenv directories,
+        including .devforge (so oracle never recursively scans its own caches).
+        """
         IGNORE = {
-            "__pycache__", ".git", ".devforge", "venv", ".venv", "build",
-            "dist", "node_modules", ".egg-info", "env",
+            "__pycache__",
+            ".git",
+            ".devforge",
+            "venv",
+            ".venv",
+            "build",
+            "dist",
+            "node_modules",
+            ".egg-info",
+            "env",
         }
+
         for path in self.root.rglob("*.py"):
-            if any(p in path.parts for p in IGNORE):
+            try:
+                if any(part in IGNORE for part in path.parts):
+                    continue
+                yield path
+            except Exception:
+                # Path issues must not kill scanning
                 continue
-            yield path
 
     def _parse_file(self, path: Path):
         """Safe file → (text, ast)."""
@@ -454,7 +535,18 @@ class OracleAnalyzer:
         tree = ast.parse(txt, filename=str(path))
         return txt, tree
 
-    def _issue(self, severity, category, file_path, line, title, desc, suggestion, auto_fixable, impact):
+    def _issue(
+        self,
+        severity: str,
+        category: str,
+        file_path: str,
+        line: Optional[int],
+        title: str,
+        desc: str,
+        suggestion: Optional[str],
+        auto_fixable: bool,
+        impact: str,
+    ):
         self.issues.append(
             Issue(
                 severity=severity,
@@ -470,7 +562,7 @@ class OracleAnalyzer:
         )
 
     def _save_report(self, report: HealthReport):
-        """Atomically save just enough data for trend calculations."""
+        """Atomically save minimal info for trend calculations."""
         path = self.cache_dir / "last_report.json"
         tmp = path.with_suffix(".tmp")
 
@@ -487,7 +579,51 @@ class OracleAnalyzer:
             )
             tmp.replace(path)
         except Exception:
+            # Cache write must never break the run
             pass
+
+    # ==================================================================
+    # CLI OUTPUT FORMATTER
+    # ==================================================================
+
+    def format_report(self, report: HealthReport) -> str:
+        lines: List[str] = []
+        lines.append("=== ORACLE HEALTH REPORT ===")
+        lines.append(f"Root: {self.root}")
+        lines.append(f"Score: {report.score}/100\n")
+
+        lines.append("Metrics:")
+        for k, v in sorted(report.metrics.items()):
+            lines.append(f"  • {k}: {v}")
+        lines.append("")
+
+        if report.issues:
+            lines.append("Detected Issues:")
+            for issue in report.issues:
+                loc = issue.file_path
+                if issue.line_number:
+                    loc += f":{issue.line_number}"
+
+                lines.append(f"  [{issue.severity}] ({issue.category}) {loc}")
+                lines.append(f"      {issue.title}")
+                lines.append(f"      {issue.description}")
+                if issue.suggestion:
+                    lines.append(f"      Suggestion: {issue.suggestion}")
+                lines.append("")
+        else:
+            lines.append("No issues detected.\n")
+
+        lines.append("Recommendations:")
+        for r in report.recommendations:
+            lines.append(f"  • {r}")
+        lines.append("")
+
+        lines.append("Trends:")
+        for k, v in report.trends.items():
+            lines.append(f"  • {k}: {v}")
+        lines.append("")
+
+        return "\n".join(lines)
 
 
 # ======================================================================
@@ -497,6 +633,13 @@ class OracleAnalyzer:
 if __name__ == "__main__":
     import sys
 
+    # If you run this from PowerShell in SOVR root:
+    #   python app/oracle_analyzer.py .
+    # it will scan the WHOLE SOVR tree.
+    #
+    # If Dev-Nuclear points this at some other project:
+    #   OracleAnalyzer("/path/to/other/project")
+    # it will scan THAT tree instead.
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     oracle = OracleAnalyzer(root)
     report = oracle.run_full_analysis()

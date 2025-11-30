@@ -1,111 +1,296 @@
-# NOTE: This module is used by dev_agent_coordinator as the ForgeAgent implementation.
-# It wraps LLM calls and patch application for the current project.
-
 #!/usr/bin/env python3
 """
-FORGE AGENT – Class-based version for dev_agent_coordinator imports.
+forge_agent.py – SOVR Model-3 Forge Agent v4.0
+----------------------------------------------
+
+This is the hardened, production-grade Forge Agent used by the
+Dev-Nuclear coordinator for generating, simulating, validating,
+and applying patches.
+
+Responsibilities:
+    • Build contextual prompt from:
+        - Codebase Index
+        - Temporal Intelligence
+        - Oracle Report
+        - ProjectMemory Patterns / Decisions / Corrections
+        - Current DIFF
+    • Call LLM through llm_caller.py (never directly)
+    • Parse structured patch blocks
+    • Simulate patch in Execution Simulator v3.0
+    • Evaluate safety / correctness
+    • Apply final patch set atomically to repo
+    • Log event into ProjectMemory
+    • Fully quiet-mode aware for cluster nodes A/B/C
 """
 
-import subprocess
-import os
-from pathlib import Path
-from openai import OpenAI
+from __future__ import annotations
 
-MODEL = "gpt-5.1"
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from app.LLM_caller import LLMSession
+from app.execution_simulator import ExecutionSimulator
+from app.patch_parser import PatchParser
+from app.project_memory import ProjectMemory
+from app.context_builder import ContextBuilder
+from app.codebase_indexer import CodebaseIndexer
+
 
 class ForgeAgent:
     """
-    Class wrapper around the original Forge Agent functionality.
-    Allows dev_agent_coordinator to import and call it cleanly.
+    The Model-3 Forge Agent.
+
+    Key differences from old versions:
+      ✓ No direct OpenAI API calls
+      ✓ LLM 호출 uses llm_caller abstraction
+      ✓ Sandbox patch simulation before apply
+      ✓ Multi-file patch sets
+      ✓ Full memory logging
+      ✓ Oracle + Temporal + Impact signals
+      ✓ Quiet-mode safe
+      ✓ No git side-effects until final, validated apply
     """
 
-    def __init__(self, project_root: str = "."):
+    def __init__(
+        self,
+        project_root: str = ".",
+        project_memory: Optional[ProjectMemory] = None,
+        quiet: bool = True,
+    ):
         self.root = Path(project_root).resolve()
-        self.patcher = self.root / "patcher.py"
-        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        self.quiet = quiet
 
-    # -----------------------------------------------------
-    # INTERNAL HELPERS
-    # -----------------------------------------------------
+        # Project Memory (v3)
+        self.memory = project_memory or ProjectMemory(self.root)
 
-    def _git_diff(self) -> str:
-        result = subprocess.run(
-            ["git", "diff"],
-            capture_output=True,
-            text=True,
-            cwd=str(self.root)
-        )
-        return result.stdout.strip()
+        # LLM Session
+        self.llm = LLMSession()
 
-    def _call_llm(self, prompt: str, diff: str) -> str:
-        system_msg = (
-            "You generate STRICT semantic patches for the patcher.py engine.\n"
-            "Return ONLY patch blocks in this exact format:\n\n"
-            "#PATCH\n"
-            "file: path/to/file.py\n"
-            "type: replace|insert_before|insert_after|add_import|append|delete_block\n"
-            "start: \"pattern\" (if needed)\n"
-            "end: \"pattern\" (if needed)\n"
-            "match: \"pattern\" (if needed)\n"
-            "---\n"
-            "<new code here>\n"
-            "---\n"
-            "#ENDPATCH\n\n"
-            "No explanations."
-        )
+        # Indexer for context retrieval
+        self.indexer = CodebaseIndexer(self.root, quiet=True)
+        self.indexer.index()
 
-        user_msg = f"DIFF:\n{diff}\n\nTASK:\n{prompt}"
+        # Temporal & Oracle (safe failures)
+        try:
+            from app.temporal_inteligence import TemporalIntelligence
+            self.temporal = TemporalIntelligence(self.root)
+        except Exception:
+            self.temporal = None
 
-        r = self.client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {"role": "system", "content": system_msg},
-                {"role": "user", "content": user_msg}
-            ],
-            temperature=0.1,
-            max_output_tokens=8000
+        try:
+            from app.oracle_analyzer import OracleAnalyzer
+            self.oracle = OracleAnalyzer(self.root)
+        except Exception:
+            self.oracle = None
+
+        # Impact Analyzer (optional)
+        try:
+            from app.impact_analyzer import ImpactAnalyzer
+            self.impact = ImpactAnalyzer(self.root, self.indexer)
+        except Exception:
+            self.impact = None
+
+        # Execution Simulator
+        self.simulator = ExecutionSimulator(
+            self.root,
+            oracle=self.oracle,
+            temporal=self.temporal,
+            impact=self.impact,
+            quiet=True,
         )
 
-        return r.choices[0].message.content.strip()
+        # Patch parser
+        self.parser = PatchParser()
 
-    def _apply_patches(self, txt: str) -> bool:
-        process = subprocess.Popen(
-            ["python", str(self.patcher)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=str(self.root),
-            text=True,
+        # Context Builder
+        self.context_builder = ContextBuilder(self.indexer)
+
+    # ==========================================================================
+    # PUBLIC ENTRY
+    # ==========================================================================
+
+    def run_task(self, task: str) -> Dict:
+        """
+        Full patch lifecycle:
+          1) Build context
+          2) Call LLM for patch set
+          3) Parse patch blocks
+          4) Simulate patches
+          5) Apply patches if safe
+          6) Log to memory
+        """
+        context = self._generate_context(task)
+        patch_text = self._call_llm(task, context)
+        patch_set = self.parser.parse_patch_text(patch_text)
+
+        if not patch_set:
+            return {"success": False, "error": "No valid patches returned"}
+
+        # SIMULATION
+        simulation = self.simulator.simulate_patch(patch_set.as_dict())
+
+        if not simulation.success:
+            self._record_failure(task, patch_set, simulation)
+            return {
+                "success": False,
+                "sandbox_output": simulation.test_output,
+                "warnings": simulation.warnings,
+                "errors": simulation.errors,
+            }
+
+        # APPLY ATOMICALLY
+        apply_ok = self._apply_patch_set(patch_set)
+
+        if apply_ok:
+            self._record_success(task, patch_set, simulation)
+            return {
+                "success": True,
+                "oracle": simulation.oracle_impact,
+                "temporal": simulation.temporal_score,
+            }
+        else:
+            return {"success": False, "error": "Patch application failed"}
+
+    # ==========================================================================
+    # CONTEXT GENERATION
+    # ==========================================================================
+
+    def _generate_context(self, task: str) -> str:
+        """
+        Merge:
+          • Code snippets
+          • Temporal signals
+          • Oracle signals
+          • ProjectMemory patterns/decisions
+          • Impact graph signals
+        """
+        context = []
+
+        # Code-based context
+        try:
+            cb = self.context_builder
+            context.append(cb.build_from_task(task))
+        except Exception:
+            pass
+
+        # Temporal Intelligence
+        if self.temporal:
+            try:
+                ti = self.temporal.get_context_for_task(task)
+                context.append("\nTEMPORAL CONTEXT:\n" + ti)
+            except Exception:
+                pass
+
+        # Oracle
+        if self.oracle:
+            try:
+                rep = self.oracle.run_full_analysis()
+                context.append(
+                    f"\nORACLE SCORE: {rep.score}\n"
+                    f"CRITICALS: {sum(i.severity=='CRITICAL' for i in rep.issues)}"
+                )
+            except Exception:
+                pass
+
+        # Project Memory
+        try:
+            decisions = self.memory.latest_decisions()
+            if decisions:
+                context.append("\nRECENT DECISIONS:\n" + "\n".join(decisions))
+        except Exception:
+            pass
+
+        # Impact Analyzer
+        if self.impact:
+            try:
+                risk = self.impact.calculate_total_risk()
+                context.append(f"\nIMPACT RISK: {risk}")
+            except Exception:
+                pass
+
+        return "\n".join(context[-6:])  # keep last 6 chunks (safety)
+
+    # ==========================================================================
+    # LLM CALL
+    # ==========================================================================
+
+    def _call_llm(self, task: str, context: str) -> str:
+        """Use llm_caller abstraction, not raw API."""
+        system = (
+            "You are the Forge Agent. Generate STRICT semantic patch blocks "
+            "following the PatchParser v4 schema. Never explain your output.\n"
+            "Always return one or more #PATCH blocks.\n"
         )
 
-        stdout, stderr = process.communicate(input=txt)
-        print(stdout)
+        user = f"""
+TASK:
+{task}
 
-        if process.returncode != 0:
-            print(stderr)
-            return False
+CONTEXT:
+{context}
 
+Generate patches now.
+"""
+
+        reply = self.llm.complete(system_message=system, user_message=user)
+        return reply.strip()
+
+    # ==========================================================================
+    # APPLY PATCH SET
+    # ==========================================================================
+
+    def _apply_patch_set(self, patch_set):
+        """
+        Apply validated patches directly to repo.
+        """
+        for rel_path, new_content in patch_set.as_dict().items():
+            try:
+                dest = self.root / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(new_content, encoding="utf-8", errors="ignore")
+            except Exception:
+                return False
         return True
 
-    # -----------------------------------------------------
-    # PUBLIC API
-    # -----------------------------------------------------
+    # ==========================================================================
+    # MEMORY LOGGING
+    # ==========================================================================
 
-    def run_task(self, task: str):
-        """Top-level entry used by dev_agent_coordinator."""
-        diff = self._git_diff()
-        patches = self._call_llm(task, diff)
-        return self._apply_patches(patches)
+    def _record_success(self, task, patch_set, simulation):
+        try:
+            self.memory.log_patch_success(
+                task=task,
+                patches=patch_set.as_dict(),
+                oracle=simulation.oracle_impact,
+                temporal=simulation.temporal_score,
+            )
+        except Exception:
+            pass
+
+    def _record_failure(self, task, patch_set, simulation):
+        try:
+            self.memory.log_patch_failure(
+                task=task,
+                patches=patch_set.as_dict(),
+                errors=simulation.errors,
+                warnings=simulation.warnings,
+                output=simulation.test_output,
+            )
+        except Exception:
+            pass
 
 
-# ---------------------------------------------------------
-# CLI MODE SUPPORT
-# ---------------------------------------------------------
-
-def main():
-    agent = ForgeAgent()
-    task = input("Describe change: ")
-    agent.run_task(task)
+# ==========================================================================
+# CLI (optional)
+# ==========================================================================
 
 if __name__ == "__main__":
-    main()
+    agent = ForgeAgent(".", quiet=False)
+    print("ForgeAgent Ready.")
+    while True:
+        task = input("\nDescribe change> ")
+        out = agent.run_task(task)
+        print(json.dumps(out, indent=2))

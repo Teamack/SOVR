@@ -1,155 +1,194 @@
 #!/usr/bin/env python3
 """
-patch_parser.py v6.0 — Ultra-Hardened Patch Block Extractor for SOVR Model-3
+patch_parser.py – SOVR Model-3 Patch Parser v4.0
+------------------------------------------------
 
-This parser is the FIRST LINE OF DEFENSE for safe patch handling.
+Responsibilities:
+    • Extract STRICT multi-file patch blocks from LLM output
+    • Reject malformed patches with clear reasons
+    • Normalize file paths
+    • Output a PatchSet used by ForgeAgent → Simulator → Memory
 
-Mission-critical guarantees:
-    ✓ Extract well-formed patch blocks with no corruption
-    ✓ NEVER guess semantics — ONLY isolate blocks
-    ✓ Auto-recover from malformed or partially-open LLM output
-    ✓ Support #PATCH / #ENDPATCH pairs (canonical format)
-    ✓ Support fenced ```patch and ```diff blocks
-    ✓ Never merge two blocks incorrectly
-    ✓ Never lose a block because of indentation or formatting noise
-    ✓ Never throw — always return a safe list
+Supported Formats:
+    #PATCH file=path/to/file.py
+    ```patch
+    #PATCH file=...
+    ```
+    <PATCH file="..."> ... </PATCH>
 
-This module must remain PURE:
-    • No filesystem writes
-    • No eval
-    • No AST analysis
-    • No business logic
+Never executes code. Strictly parses text.
 """
 
 from __future__ import annotations
-import re
-from typing import List
 
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Optional
+
+
+# ======================================================================
+# Dataclass to hold the final patch set
+# ======================================================================
+
+@dataclass
+class PatchSet:
+    files: Dict[str, str]
+    errors: List[str]
+
+    def is_valid(self) -> bool:
+        return len(self.errors) == 0 and len(self.files) > 0
+
+    def as_dict(self) -> Dict[str, str]:
+        """Dict[path: str → new_content: str]"""
+        return self.files
+
+    def summary(self) -> str:
+        return f"{len(self.files)} file(s) patched."
+
+
+# ======================================================================
+# Patch Parser v4.0
+# ======================================================================
 
 class PatchParser:
-    """Extracts clean, normalized patch blocks from arbitrary LLM output."""
+    """
+    Hardened parsing of patch blocks.
 
-    # Recognize "#PATCH" or "# PATCH" etc.
-    PATCH_START = re.compile(r"^\s*#\s*PATCH\b", re.IGNORECASE)
-    PATCH_END   = re.compile(r"^\s*#\s*ENDPATCH\b", re.IGNORECASE)
+    What counts as a valid patch block:
+        #PATCH file=path/to/file.py
+        <content until next PATCH block or EOF>
 
-    # Recognize fenced code blocks ```patch or ```diff
-    FENCE_START = re.compile(r"^\s*```(patch|diff)\s*$", re.IGNORECASE)
-    FENCE_END   = re.compile(r"^\s*```\s*$")
+    Invalid blocks (missing file=..., empty content, duplicate keys)
+    are rejected safely.
 
-    def parse_llm_response(self, text: str) -> List[str]:
+    No nested structures. No execution. No path traversal allowed.
+    """
+
+    # Regex for patch block header:
+    PATCH_HEADER = re.compile(
+        r"^\s*#PATCH\s+file=(?P<file>[^\s]+)\s*$",
+        re.IGNORECASE | re.MULTILINE
+    )
+
+    # Optional alt block format:
+    ALT_HEADER = re.compile(
+        r"<PATCH\s+file=\"(?P<file>[^\"]+)\">",
+        re.IGNORECASE
+    )
+
+    ALT_FOOTER = re.compile(
+        r"</PATCH>",
+        re.IGNORECASE
+    )
+
+    # Disallowed file paths (security)
+    FORBIDDEN = ("..", "~", "//", "\\\\", "\x00")
+
+    # Simple path sanitizer
+    @staticmethod
+    def _sanitize_path(path: str) -> Optional[str]:
+        for bad in PatchParser.FORBIDDEN:
+            if bad in path:
+                return None
+        return path.strip().replace("\\", "/")
+
+    # --------------------------------------------------------------
+    # MAIN PARSER
+    # --------------------------------------------------------------
+
+    def parse_patch_text(self, text: str) -> PatchSet:
         """
-        Extract ALL patch blocks from raw LLM output.
-
-        Returns:
-            List[str] — each element is a complete #PATCH...#ENDPATCH block.
+        Extract all #PATCH blocks from LLM text.
+        Returns PatchSet(files, errors).
         """
 
-        # -------------------------------------------------------------
-        # BASIC SANITY CHECK
-        # -------------------------------------------------------------
-        if not text or not text.strip():
+        files: Dict[str, str] = {}
+        errors: List[str] = []
+
+        # Try parsing #PATCH format first
+        blocks = self._extract_patch_blocks(text)
+
+        # If none found → try XML-style <PATCH>...</PATCH>
+        if not blocks:
+            blocks = self._extract_alt_blocks(text)
+
+        if not blocks:
+            return PatchSet(files, ["No valid patch blocks found"])
+
+        # Convert raw blocks → dictionary
+        for file_path, content in blocks:
+            clean = self._sanitize_path(file_path)
+            if not clean:
+                errors.append(f"Rejected forbidden path: {file_path}")
+                continue
+
+            if clean in files:
+                errors.append(f"Duplicate patch for file: {clean}")
+                continue
+
+            if not content.strip():
+                errors.append(f"Empty patch content for: {clean}")
+                continue
+
+            files[clean] = content.rstrip() + "\n"
+
+        return PatchSet(files, errors)
+
+    # --------------------------------------------------------------
+    # Standard #PATCH parser
+    # --------------------------------------------------------------
+
+    def _extract_patch_blocks(self, text: str) -> List[tuple]:
+        """
+        Return list of (file_path, content) for #PATCH blocks.
+        """
+        blocks = []
+        matches = list(self.PATCH_HEADER.finditer(text))
+        if not matches:
             return []
 
-        # Normalize line endings
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        lines = text.split("\n")
+        for idx, match in enumerate(matches):
+            file_path = match.group("file")
+            start = match.end()
 
-        patches: List[str] = []
-        current: List[str] = []
+            # Determine block end
+            if idx + 1 < len(matches):
+                end = matches[idx + 1].start()
+            else:
+                end = len(text)
 
-        in_patch = False
-        in_fence = False
-        fence_type = None
+            content = text[start:end].strip("\n ")
+            blocks.append((file_path, content))
 
-        # -------------------------------------------------------------
-        # LINE SCAN
-        # -------------------------------------------------------------
-        for raw_line in lines:
-            line = raw_line.rstrip("\n")
+        return blocks
 
-            # ---------------------------------------------------------
-            # CASE A — Explicit #PATCH
-            # ---------------------------------------------------------
-            if self.PATCH_START.search(line):
-                # If a previous patch was left open → auto-close it
-                if in_patch and current:
-                    if not any(self.PATCH_END.search(l) for l in current):
-                        current.append("#ENDPATCH")
-                    patches.append("\n".join(current))
-                    current = []
+    # --------------------------------------------------------------
+    # ALT format <PATCH file="..."> ... </PATCH>
+    # --------------------------------------------------------------
 
-                in_patch = True
-                in_fence = False
-                fence_type = None
-                current.append("#PATCH")
-                continue
+    def _extract_alt_blocks(self, text: str) -> List[tuple]:
+        blocks = []
+        opens = list(self.ALT_HEADER.finditer(text))
+        closes = list(self.ALT_FOOTER.finditer(text))
 
-            # ---------------------------------------------------------
-            # CASE B — Explicit #ENDPATCH
-            # ---------------------------------------------------------
-            if self.PATCH_END.search(line):
-                if in_patch:
-                    current.append("#ENDPATCH")
-                    patches.append("\n".join(current))
-                    current = []
-                in_patch = False
-                in_fence = False
-                fence_type = None
-                continue
+        if not opens or not closes:
+            return []
 
-            # ---------------------------------------------------------
-            # CASE C — Fenced block start: ```patch or ```diff
-            # ---------------------------------------------------------
-            fence_match = self.FENCE_START.match(line.strip())
-            if fence_match:
-                t = fence_match.group(1).lower()
+        ci = 0
+        for op in opens:
+            file_path = op.group("file")
+            start = op.end()
 
-                # Start a new patch if not inside one
-                if not in_patch:
-                    in_patch = True
-                    in_fence = True
-                    fence_type = t
-                    current.append("#PATCH")
-                else:
-                    # Inside an existing patch, just switch to fenced parsing
-                    in_fence = True
-                    fence_type = t
-                continue
+            # Find matching close
+            while ci < len(closes) and closes[ci].start() < start:
+                ci += 1
+            if ci >= len(closes):
+                break
 
-            # ---------------------------------------------------------
-            # CASE D — Fenced block end: ```
-            # ---------------------------------------------------------
-            if self.FENCE_END.match(line.strip()):
-                if in_patch and in_fence and fence_type in ("patch", "diff"):
-                    # Complete block
-                    current.append("#ENDPATCH")
-                    patches.append("\n".join(current))
-                    current = []
-                    in_patch = False
-                # Reset fence context even if malformed
-                in_fence = False
-                fence_type = None
-                continue
+            end = closes[ci].start()
+            ci += 1
 
-            # ---------------------------------------------------------
-            # CASE E — Inside a patch
-            # ---------------------------------------------------------
-            if in_patch:
-                current.append(line)
-                continue
+            content = text[start:end].strip("\n ")
+            blocks.append((file_path, content))
 
-            # ---------------------------------------------------------
-            # CASE F — Ignore all noise when not in patch
-            # ---------------------------------------------------------
-            continue
-
-        # -------------------------------------------------------------
-        # EOF CLEANUP — auto-complete a trailing open patch
-        # -------------------------------------------------------------
-        if in_patch and current:
-            if not any(self.PATCH_END.search(l) for l in current):
-                current.append("#ENDPATCH")
-            patches.append("\n".join(current))
-
-        return patches
+        return blocks

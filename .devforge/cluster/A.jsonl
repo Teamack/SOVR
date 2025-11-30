@@ -5,3 +5,7 @@
 {"ts":1764479176.6142282,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":true,"quiet":false}}
 {"ts":1764479209.426119,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":false,"quiet":true}}
 {"ts":1764479209.426423,"node":"A","role":"primary","event":"cluster_health_emitted","data":{"payload":{"status":"healthy","capabilities":{"indexer":true,"memory":true,"context_builder":true,"llm":true,"temporal":false,"oracle":false,"expert":false,"impact":false,"simulator":false},"note":"DevAgentNuclear primary node"}}}
+{"ts":1764482078.6811357,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":true,"quiet":false}}
+{"ts":1764485541.4930809,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":true,"quiet":false}}
+{"ts":1764485835.31686,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":true,"quiet":false}}
+{"ts":1764485934.8013177,"node":"A","role":"primary","event":"node_initialized","data":{"enable_all":true,"quiet":false}}

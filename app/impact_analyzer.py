@@ -1,535 +1,498 @@
 #!/usr/bin/env python3
 """
-impact_analyzer.py - Business Impact Intelligence
-Maps code changes to business outcomes, revenue, and risk
+impact_analyzer.py – SOVR Model-3 Hybrid Impact Analyzer v3.0
+-------------------------------------------------------------
+
+Hybrid mode (Option C):
+    • Standard Model-3 capabilities:
+        - Static dependency graph (root-down)
+        - Risk scoring per file
+        - Business/feature tagging
+        - Project-wide total risk
+    • Enterprise-lite enhancements:
+        - Temporal Intelligence integration (churn, recency)
+        - Oracle integration (critical issues, warnings)
+        - ProjectMemory integration (correction hotspots)
+        - Patch/file-targeted impact summaries
+
+Design goals:
+    ✓ Hardened: all external calls are wrapped, never crash Dev-Nuclear
+    ✓ Root-scoped: analyzes the project_root passed in, not SOVR’s own location
+    ✓ Quiet-mode aware: no printing in quiet=True
+    ✓ Git-agnostic: uses filesystem + optional Temporal for history
+    ✓ Ready for ExecutionSimulator & ForgeAgent integration
 """
 
+from __future__ import annotations
+
 import ast
-from pathlib import Path
-from typing import List, Dict, Optional, Set
 from dataclasses import dataclass
-from datetime import datetime
-import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Dict, List, Optional, Set
 
+
+# ======================================================================
+# DATA STRUCTURES
+# ======================================================================
 
 @dataclass
-class ImpactReport:
-    """Impact analysis report for proposed changes"""
+class FileImpact:
     file_path: str
-    risk_level: str  # LOW, MEDIUM, HIGH, CRITICAL
-    affected_functions: List[str]
-    affected_tests: List[str]
-    business_features: List[str]
-    estimated_users_affected: str
-    revenue_risk: str
-    deployment_strategy: str
-    rollback_plan: str
-    dependencies: List[str]
-    recommendations: List[str]
+    risk_score: float
+    reasons: List[str]
+    features: List[str]
 
 
 @dataclass
-class BusinessFeature:
-    """Business feature mapping"""
-    name: str
-    code_locations: List[str]
-    importance: str  # LOW, MEDIUM, HIGH, CRITICAL
-    user_facing: bool
-    revenue_impact: bool
+class ImpactSummary:
+    total_risk: float
+    files: List[FileImpact]
+    high_risk_files: List[FileImpact]
+    medium_risk_files: List[FileImpact]
+    low_risk_files: List[FileImpact]
 
+
+# ======================================================================
+# IMPACT ANALYZER – HYBRID MODE
+# ======================================================================
 
 class ImpactAnalyzer:
-    """Analyze business impact of code changes"""
+    """
+    Hybrid, hardened impact analyzer for SOVR Model-3.
 
-    def __init__(self, project_root: str):
+    It can be used in two main ways:
+      • Project-level risk → calculate_total_risk()
+      • Patch/file-level risk → analyze_files([...])
+
+    Integrations (all optional, fail-open):
+      • TemporalIntelligence (commit churn / recency)
+      • OracleAnalyzer (critical warnings / code health)
+      • ProjectMemory (correction hotspots)
+    """
+
+    def __init__(
+        self,
+        project_root: str,
+        indexer=None,
+        oracle=None,
+        temporal=None,
+        memory=None,
+        quiet: bool = True,
+    ):
         self.root = Path(project_root).resolve()
-        self.cache_dir = self.root / ".devforge" / "impact_cache"
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Build dependency graph
-        self.dependencies: Dict[str, Set[str]] = {}
+        self.indexer = indexer      # CodebaseIndexer (optional, not required)
+        self.oracle = oracle        # OracleAnalyzer (optional)
+        self.temporal = temporal    # TemporalIntelligence (optional)
+        self.memory = memory        # ProjectMemory (optional)
+        self.quiet = quiet
+
+        # Dependency graph: file -> set of imported module/file tokens
+        self.dependency_graph: Dict[str, Set[str]] = {}
+
+        # Reverse dependency graph: file -> set of files that import it
         self.reverse_dependencies: Dict[str, Set[str]] = {}
-        
-        # Map business features
-        self.business_features: Dict[str, BusinessFeature] = {}
-        
-        self._build_dependency_graph()
-        self._map_business_features()
-    
-    # ================================================================
-    # DEPENDENCY GRAPH
-    # ================================================================
-    
-    def _build_dependency_graph(self):
-        """Build complete dependency graph of project"""
-        for py_file in self.root.rglob("*.py"):
-            if self._should_ignore(py_file):
-                continue
-            
+
+        # Business/feature tags per file
+        self.feature_map: Dict[str, List[str]] = {}
+
+        # Cached last summary
+        self._last_summary: Optional[ImpactSummary] = None
+
+        # Build static picture once; cheap enough for mid-sized repos
+        self._build_static_view()
+
+    # ==================================================================
+    # PUBLIC API
+    # ==================================================================
+
+    def calculate_total_risk(self) -> float:
+        """
+        Compute an overall risk score for the project.
+
+        This is relatively coarse-grained and intended for:
+          • Oracle / Arbiter quick checks
+          • Dev-Nuclear global context
+        """
+        summary = self._analyze_all_files()
+        self._last_summary = summary
+        return summary.total_risk
+
+    def analyze_files(self, files: List[str]) -> ImpactSummary:
+        """
+        Compute detailed impact for a subset of files (e.g., patch targets).
+
+        `files` are relative paths from project_root.
+        """
+        # Normalize paths to the representation we use internally
+        norm = {self._normalize_path(f) for f in files}
+        summary = self._analyze_subset(norm)
+        return summary
+
+    def last_summary(self) -> Optional[ImpactSummary]:
+        """Return the last project-level summary, if any."""
+        return self._last_summary
+
+    # ==================================================================
+    # STATIC VIEW CONSTRUCTION
+    # ==================================================================
+
+    def _build_static_view(self):
+        """Build dependency graph + feature map from filesystem."""
+        py_files = list(self._safe_scan_py_files())
+        dep_graph: Dict[str, Set[str]] = {}
+        features: Dict[str, List[str]] = {}
+
+        for path in py_files:
+            rel = self._normalize_path(path)
+            dep_graph.setdefault(rel, set())
+            features.setdefault(rel, [])
+
             try:
-                with open(py_file, "r", encoding="utf-8") as f:
-                    content = f.read()
-                    tree = ast.parse(content, filename=str(py_file))
-            except (SyntaxError, UnicodeDecodeError):
+                text = path.read_text("utf-8", errors="ignore")
+                tree = ast.parse(text, filename=str(path))
+            except Exception:
+                # Skip malformed files
                 continue
-            
-            rel_path = str(py_file.relative_to(self.root))
-            
+
             # Extract imports
-            imports = set()
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        imports.add(alias.name)
+                        dep_graph[rel].add(alias.name.split(".")[0])
                 elif isinstance(node, ast.ImportFrom):
                     if node.module:
-                        imports.add(node.module)
-            
-            self.dependencies[rel_path] = imports
-            
-            # Build reverse dependencies
-            for imported in imports:
-                if imported not in self.reverse_dependencies:
-                    self.reverse_dependencies[imported] = set()
-                self.reverse_dependencies[imported].add(rel_path)
-    
-    def _find_all_dependents(self, file_path: str) -> Set[str]:
-        """Find all files that depend on this file (transitive)"""
-        dependents = set()
-        to_check = {file_path}
-        checked = set()
-        
-        while to_check:
-            current = to_check.pop()
-            checked.add(current)
-            
-            # Get direct dependents
-            module_name = current.replace("/", ".").replace(".py", "")
-            direct = self.reverse_dependencies.get(module_name, set())
-            
-            for dep in direct:
-                if dep not in checked:
-                    dependents.add(dep)
-                    to_check.add(dep)
-        
-        return dependents
-    
-    # ================================================================
-    # BUSINESS FEATURE MAPPING
-    # ================================================================
-    
-    def _map_business_features(self):
-        """Map code to business features using heuristics"""
-        # Common feature indicators
-        feature_patterns = {
-            "authentication": ["auth", "login", "signup", "password", "token", "session"],
-            "payment": ["payment", "checkout", "billing", "stripe", "transaction"],
-            "api": ["api", "endpoint", "route", "handler"],
-            "database": ["database", "db", "model", "orm", "query"],
-            "ui": ["ui", "view", "template", "render", "component"],
-            "notification": ["notification", "email", "alert", "message"],
-            "search": ["search", "query", "filter", "index"],
-            "analytics": ["analytics", "tracking", "metrics", "stats"],
-        }
-        
-        for py_file in self.root.rglob("*.py"):
-            if self._should_ignore(py_file):
-                continue
-            
-            rel_path = str(py_file.relative_to(self.root))
-            file_lower = rel_path.lower()
-            
-            for feature_name, keywords in feature_patterns.items():
-                if any(kw in file_lower for kw in keywords):
-                    if feature_name not in self.business_features:
-                        self.business_features[feature_name] = BusinessFeature(
-                            name=feature_name.title(),
-                            code_locations=[],
-                            importance=self._assess_importance(feature_name),
-                            user_facing=feature_name in ["ui", "api", "authentication"],
-                            revenue_impact=feature_name in ["payment", "checkout"]
-                        )
-                    
-                    self.business_features[feature_name].code_locations.append(rel_path)
-    
-    def _assess_importance(self, feature_name: str) -> str:
-        """Assess feature importance"""
-        critical_features = ["authentication", "payment", "database"]
-        high_features = ["api", "security"]
-        
-        if feature_name in critical_features:
-            return "CRITICAL"
-        elif feature_name in high_features:
-            return "HIGH"
-        else:
-            return "MEDIUM"
-    
-    # ================================================================
-    # IMPACT ANALYSIS
-    # ================================================================
-    
-    def analyze_change(self, file_path: str, change_description: str = "") -> ImpactReport:
-        """Analyze impact of changing a file"""
-        # Normalize path
-        if Path(file_path).is_absolute():
-            file_path = str(Path(file_path).relative_to(self.root))
-        
-        # Find all affected files
-        dependents = self._find_all_dependents(file_path)
-        
-        # Find affected functions
-        affected_functions = self._extract_functions(file_path)
-        
-        # Find affected tests
-        affected_tests = self._find_tests_for_file(file_path)
-        
-        # Map to business features
-        business_features = self._map_to_business_features(file_path)
-        
-        # Assess risk
-        risk_level = self._assess_risk_level(file_path, dependents, business_features)
-        
-        # Estimate user impact
-        user_impact = self._estimate_user_impact(business_features)
-        
-        # Calculate revenue risk
-        revenue_risk = self._calculate_revenue_risk(business_features)
-        
-        # Generate deployment strategy
-        deployment_strategy = self._generate_deployment_strategy(risk_level)
-        
-        # Generate rollback plan
-        rollback_plan = self._generate_rollback_plan(risk_level)
-        
-        # Generate recommendations
-        recommendations = self._generate_recommendations(
-            risk_level, business_features, len(dependents)
-        )
-        
-        report = ImpactReport(
-            file_path=file_path,
-            risk_level=risk_level,
-            affected_functions=affected_functions,
-            affected_tests=affected_tests,
-            business_features=business_features,
-            estimated_users_affected=user_impact,
-            revenue_risk=revenue_risk,
-            deployment_strategy=deployment_strategy,
-            rollback_plan=rollback_plan,
-            dependencies=list(dependents),
-            recommendations=recommendations
-        )
-        
-        return report
-    
-    def _extract_functions(self, file_path: str) -> List[str]:
-        """Extract function names from file"""
-        full_path = self.root / file_path
-        
-        if not full_path.exists():
-            return []
-        
-        try:
-            with open(full_path, "r", encoding="utf-8") as f:
-                content = f.read()
-                tree = ast.parse(content, filename=str(full_path))
-        except (SyntaxError, UnicodeDecodeError):
-            return []
-        
-        functions = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
-                functions.append(node.name)
-        
-        return functions
-    
-    def _find_tests_for_file(self, file_path: str) -> List[str]:
-        """Find test files that test this file"""
-        base_name = Path(file_path).stem
-        tests = []
-        
-        # Common test patterns
-        test_patterns = [
-            f"test_{base_name}.py",
-            f"{base_name}_test.py",
-            f"test_{base_name}_*.py"
+                        dep_graph[rel].add(node.module.split(".")[0])
+
+            # Extract rough "features" from filename + module-level docstring
+            base_name = path.name.lower()
+            file_tags = self._infer_feature_tags(base_name)
+            docstring = ast.get_docstring(tree) or ""
+            doc_tags = self._infer_feature_tags(docstring.lower())
+            features[rel] = sorted(set(file_tags + doc_tags))
+
+        # Build reverse dependency map
+        rev: Dict[str, Set[str]] = {}
+        for file_path, deps in dep_graph.items():
+            for dep in deps:
+                key = dep
+                rev.setdefault(key, set()).add(file_path)
+
+        self.dependency_graph = dep_graph
+        self.reverse_dependencies = rev
+        self.feature_map = features
+
+    # ==================================================================
+    # ANALYSIS CORE
+    # ==================================================================
+
+    def _analyze_all_files(self) -> ImpactSummary:
+        """Analyze every file for a full-project summary."""
+        files = list(self.dependency_graph.keys()) or [
+            self._normalize_path(p) for p in self._safe_scan_py_files()
         ]
-        
-        test_dir = self.root / "tests"
-        if test_dir.exists():
-            for test_file in test_dir.rglob("*.py"):
-                test_name = test_file.name
-                if any(pat.replace("*", "") in test_name for pat in test_patterns):
-                    tests.append(str(test_file.relative_to(self.root)))
-        
-        return tests
-    
-    def _map_to_business_features(self, file_path: str) -> List[str]:
-        """Map file to business features"""
-        features = []
-        
-        for feature_name, feature in self.business_features.items():
-            if file_path in feature.code_locations:
-                features.append(f"{feature.name} ({feature.importance})")
-        
-        return features
-    
-    def _assess_risk_level(self, file_path: str, dependents: Set[str], features: List[str]) -> str:
-        """Assess overall risk level"""
-        score = 0
-        
-        # Number of dependents
-        if len(dependents) > 10:
-            score += 3
-        elif len(dependents) > 5:
-            score += 2
-        elif len(dependents) > 0:
-            score += 1
-        
-        # Business features
-        if any("CRITICAL" in f for f in features):
-            score += 4
-        elif any("HIGH" in f for f in features):
-            score += 2
-        elif any("MEDIUM" in f for f in features):
-            score += 1
-        
-        # File location indicators
-        file_lower = file_path.lower()
-        if any(kw in file_lower for kw in ["core", "base", "main", "init"]):
-            score += 2
-        
-        if score >= 6:
-            return "CRITICAL"
-        elif score >= 4:
-            return "HIGH"
-        elif score >= 2:
-            return "MEDIUM"
-        else:
-            return "LOW"
-    
-    def _estimate_user_impact(self, features: List[str]) -> str:
-        """Estimate number of users affected"""
-        if any("CRITICAL" in f for f in features):
-            return "ALL USERS (100%)"
-        elif any("HIGH" in f for f in features):
-            return "MAJORITY (60-90%)"
-        elif any("MEDIUM" in f for f in features):
-            return "SUBSET (20-60%)"
-        else:
-            return "MINIMAL (<20%)"
-    
-    def _calculate_revenue_risk(self, features: List[str]) -> str:
-        """Calculate potential revenue impact"""
-        feature_str = " ".join(features).lower()
-        
-        if "payment" in feature_str or "checkout" in feature_str:
-            return "HIGH - Direct payment functionality"
-        elif "authentication" in feature_str:
-            return "MEDIUM - User access affected"
-        elif "api" in feature_str:
-            return "MEDIUM - Service availability affected"
-        else:
-            return "LOW - No direct revenue impact"
-    
-    def _generate_deployment_strategy(self, risk_level: str) -> str:
-        """Generate deployment strategy based on risk"""
-        if risk_level == "CRITICAL":
-            return (
-                "1. Deploy to staging\n"
-                "2. Extensive testing (24-48 hours)\n"
-                "3. Canary release to 1% of traffic\n"
-                "4. Monitor for 2 hours\n"
-                "5. Gradually increase to 5%, 25%, 50%, 100%\n"
-                "6. Monitor each stage for 1 hour"
-            )
-        elif risk_level == "HIGH":
-            return (
-                "1. Deploy to staging\n"
-                "2. Testing (12 hours)\n"
-                "3. Canary release to 5% of traffic\n"
-                "4. Monitor for 1 hour\n"
-                "5. Gradually increase to 50%, 100%"
-            )
-        elif risk_level == "MEDIUM":
-            return (
-                "1. Deploy to staging\n"
-                "2. Basic testing (2-4 hours)\n"
-                "3. Deploy to 50% of production\n"
-                "4. Monitor for 30 minutes\n"
-                "5. Deploy to 100%"
-            )
-        else:
-            return (
-                "1. Deploy to staging\n"
-                "2. Quick smoke test\n"
-                "3. Deploy to production\n"
-                "4. Monitor for 15 minutes"
-            )
-    
-    def _generate_rollback_plan(self, risk_level: str) -> str:
-        """Generate rollback plan"""
-        if risk_level in ["CRITICAL", "HIGH"]:
-            return (
-                "1. Keep previous version running in parallel\n"
-                "2. Automated health checks every 30 seconds\n"
-                "3. Automatic rollback if error rate >0.1%\n"
-                "4. Manual rollback command: git revert [commit]\n"
-                "5. Expected rollback time: <2 minutes"
-            )
-        else:
-            return (
-                "1. Standard rollback via git revert\n"
-                "2. Rollback if error rate >1%\n"
-                "3. Expected rollback time: 5-10 minutes"
-            )
-    
-    def _generate_recommendations(self, risk_level: str, features: List[str], num_dependents: int) -> List[str]:
-        """Generate actionable recommendations"""
-        recommendations = []
-        
-        if risk_level == "CRITICAL":
-            recommendations.append("🚨 Schedule change during low-traffic window")
-            recommendations.append("🚨 Have rollback personnel on standby")
-            recommendations.append("🚨 Prepare incident response plan")
-        
-        if num_dependents > 10:
-            recommendations.append(f"⚠️  {num_dependents} files depend on this - update tests comprehensively")
-        
-        if any("payment" in f.lower() for f in features):
-            recommendations.append("💰 Test payment flows end-to-end before deploying")
-        
-        if any("authentication" in f.lower() for f in features):
-            recommendations.append("🔐 Verify user sessions aren't invalidated")
-        
-        if not recommendations:
-            recommendations.append("✅ Low-risk change - standard deployment process")
-        
-        return recommendations
-    
-    # ================================================================
-    # FORMATTING
-    # ================================================================
-    
-    def format_report(self, report: ImpactReport) -> str:
-        """Format impact report as readable text"""
-        lines = []
-        
-        lines.append("=" * 70)
-        lines.append(f"IMPACT ANALYSIS: {report.file_path}")
-        lines.append("=" * 70)
-        lines.append("")
-        
-        # Risk level with color
-        risk_emoji = {
-            "LOW": "✅",
-            "MEDIUM": "⚠️ ",
-            "HIGH": "🔶",
-            "CRITICAL": "🚨"
-        }
-        
-        lines.append(f"{risk_emoji.get(report.risk_level, '❓')} RISK LEVEL: {report.risk_level}")
-        lines.append("")
-        
-        if report.business_features:
-            lines.append("🎯 BUSINESS FEATURES AFFECTED:")
-            for feature in report.business_features:
-                lines.append(f"  - {feature}")
-            lines.append("")
-        
-        lines.append(f"👥 ESTIMATED USERS AFFECTED: {report.estimated_users_affected}")
-        lines.append(f"💰 REVENUE RISK: {report.revenue_risk}")
-        lines.append("")
-        
-        if report.affected_functions:
-            lines.append(f"⚙️  AFFECTED FUNCTIONS ({len(report.affected_functions)}):")
-            for func in report.affected_functions[:5]:
-                lines.append(f"  - {func}")
-            if len(report.affected_functions) > 5:
-                lines.append(f"  ... and {len(report.affected_functions) - 5} more")
-            lines.append("")
-        
-        if report.dependencies:
-            lines.append(f"🔗 DEPENDENT FILES ({len(report.dependencies)}):")
-            for dep in report.dependencies[:5]:
-                lines.append(f"  - {dep}")
-            if len(report.dependencies) > 5:
-                lines.append(f"  ... and {len(report.dependencies) - 5} more")
-            lines.append("")
-        
-        if report.affected_tests:
-            lines.append("🧪 TESTS TO RUN:")
-            for test in report.affected_tests:
-                lines.append(f"  - {test}")
-            lines.append("")
-        else:
-            lines.append("⚠️  NO TESTS FOUND - Consider adding tests")
-            lines.append("")
-        
-        lines.append("📋 DEPLOYMENT STRATEGY:")
-        for line in report.deployment_strategy.split("\n"):
-            lines.append(f"  {line}")
-        lines.append("")
-        
-        lines.append("🔄 ROLLBACK PLAN:")
-        for line in report.rollback_plan.split("\n"):
-            lines.append(f"  {line}")
-        lines.append("")
-        
-        if report.recommendations:
-            lines.append("💡 RECOMMENDATIONS:")
-            for rec in report.recommendations:
-                lines.append(f"  {rec}")
-            lines.append("")
-        
-        lines.append("=" * 70)
-        
-        return "\n".join(lines)
-    
-    # ================================================================
+        return self._build_summary(files)
+
+    def _analyze_subset(self, files: Set[str]) -> ImpactSummary:
+        """Analyze only the files in `files` (relative paths)."""
+        existing = [f for f in files if f in self.dependency_graph]
+        # If some files are new/unknown (fresh patches), add skeleton entries
+        for f in files:
+            if f not in self.dependency_graph:
+                self.dependency_graph.setdefault(f, set())
+                self.feature_map.setdefault(f, [])
+        return self._build_summary(list(files))
+
+    def _build_summary(self, file_paths: List[str]) -> ImpactSummary:
+        file_impacts: List[FileImpact] = []
+
+        for rel in file_paths:
+            impact = self._score_file(rel)
+            file_impacts.append(impact)
+
+        # Aggregate
+        total = sum(fi.risk_score for fi in file_impacts)
+
+        high = [f for f in file_impacts if f.risk_score >= 70]
+        med = [f for f in file_impacts if 30 <= f.risk_score < 70]
+        low = [f for f in file_impacts if f.risk_score < 30]
+
+        # Normalize total risk to something bounded
+        normalized = min(100.0, total / max(1, len(file_impacts)))
+
+        return ImpactSummary(
+            total_risk=normalized,
+            files=file_impacts,
+            high_risk_files=high,
+            medium_risk_files=med,
+            low_risk_files=low,
+        )
+
+    # ==================================================================
+    # FILE RISK SCORING
+    # ==================================================================
+
+    def _score_file(self, rel_path: str) -> FileImpact:
+        score = 0.0
+        reasons: List[str] = []
+        features = self.feature_map.get(rel_path, [])
+
+        # 1) Dependency centrality – how many files depend on this module token
+        module_token = self._module_token_from_path(rel_path)
+        dependents = self.reverse_dependencies.get(module_token, set())
+        dep_count = len(dependents)
+
+        if dep_count >= 10:
+            score += 40
+            reasons.append(f"High dependency centrality: {dep_count} files import this module.")
+        elif dep_count >= 5:
+            score += 25
+            reasons.append(f"Moderate dependency centrality: {dep_count} files import this module.")
+        elif dep_count >= 2:
+            score += 10
+            reasons.append(f"Some dependency centrality: {dep_count} files import this module.")
+
+        # 2) Feature criticality – core subsystems like auth, payment, orchestration
+        critical_tags = {"auth", "login", "payment", "billing", "orchestration", "coordinator", "nuclear", "forge"}
+        if any(tag in critical_tags for tag in features):
+            score += 25
+            reasons.append(f"Critical feature tags: {', '.join(sorted(set(features) & critical_tags))}")
+
+        # 3) Temporal churn – frequent changes / recent changes
+        churn_score, churn_reasons = self._temporal_risk(rel_path)
+        score += churn_score
+        reasons.extend(churn_reasons)
+
+        # 4) Oracle signals – static issues in this file
+        oracle_score, oracle_reasons = self._oracle_risk(rel_path)
+        score += oracle_score
+        reasons.extend(oracle_reasons)
+
+        # 5) Correction hotspots – ProjectMemory corrections touching this file
+        corr_score, corr_reasons = self._memory_risk(rel_path)
+        score += corr_score
+        reasons.extend(corr_reasons)
+
+        # Clamp score
+        score = max(0.0, min(100.0, score))
+        return FileImpact(file_path=rel_path, risk_score=score, reasons=reasons, features=features)
+
+    # ==================================================================
+    # TEMPORAL RISK
+    # ==================================================================
+
+    def _temporal_risk(self, rel_path: str) -> (float, List[str]):
+        if not self.temporal:
+            return 0.0, []
+
+        reasons: List[str] = []
+        score = 0.0
+
+        try:
+            history = self.temporal.get_file_history(rel_path)
+        except Exception:
+            return 0.0, []
+
+        if not history:
+            return 0.0, []
+
+        # history is newest-first in our Temporal implementation
+        commits = history
+        commit_count = len(commits)
+
+        if commit_count > 50:
+            score += 10
+            reasons.append(f"High commit count ({commit_count}) suggests long-lived, complex file.")
+
+        # Recent churn: number of commits in last 7 days
+        now = datetime.now()
+        recent = [c for c in commits if isinstance(c.date, datetime) and (now - c.date) <= timedelta(days=7)]
+        if len(recent) >= 5:
+            score += 15
+            reasons.append(f"Rapid churn: {len(recent)} commits in last 7 days.")
+
+        # Buggy commit messages: crude heuristic
+        bug_words = ("fix", "bug", "issue", "crash", "error", "regression")
+        bug_commits = [c for c in commits if any(w in c.message.lower() for w in bug_words)]
+        if len(bug_commits) >= 3:
+            score += 15
+            reasons.append(f"Bug history: {len(bug_commits)} bug-related commits.")
+
+        return score, reasons
+
+    # ==================================================================
+    # ORACLE RISK
+    # ==================================================================
+
+    def _oracle_risk(self, rel_path: str) -> (float, List[str]):
+        if not self.oracle:
+            return 0.0, []
+
+        reasons: List[str] = []
+        score = 0.0
+
+        try:
+            report = self.oracle.run_full_analysis()
+        except Exception:
+            return 0.0, []
+
+        # Filter issues for this file
+        path_issues = [i for i in report.issues if i.file_path == rel_path]
+        if not path_issues:
+            return 0.0, []
+
+        criticals = [i for i in path_issues if i.severity == "CRITICAL"]
+        warns = [i for i in path_issues if i.severity == "WARNING"]
+
+        if criticals:
+            score += 25
+            reasons.append(f"{len(criticals)} critical Oracle issues in this file.")
+        if warns:
+            score += 10
+            reasons.append(f"{len(warns)} warning-level Oracle issues in this file.")
+
+        return score, reasons
+
+    # ==================================================================
+    # MEMORY RISK
+    # ==================================================================
+
+    def _memory_risk(self, rel_path: str) -> (float, List[str]):
+        if not self.memory:
+            return 0.0, []
+
+        reasons: List[str] = []
+        score = 0.0
+
+        corrections = getattr(self.memory, "corrections", None)
+        if not corrections:
+            return 0.0, []
+
+        hits = [c for c in corrections if getattr(c, "file_path", "") == rel_path]
+        count = len(hits)
+        if count >= 5:
+            score += 20
+            reasons.append(f"Frequent correction hotspot: {count} corrections logged for this file.")
+        elif count >= 2:
+            score += 8
+            reasons.append(f"Some correction history: {count} corrections logged for this file.")
+
+        return score, reasons
+
+    # ==================================================================
     # UTILITIES
-    # ================================================================
-    
-    def _should_ignore(self, path: Path) -> bool:
-        """Check if path should be ignored"""
-        ignore_patterns = {
-            "__pycache__", ".git", ".venv", "venv", "env",
-            "build", "dist", ".egg-info", ".patcher_backups",
-            "node_modules", ".devforge"
+    # ==================================================================
+
+    def _safe_scan_py_files(self):
+        """Yield all safe, non-ignored .py files under the root."""
+        IGNORE = {
+            "__pycache__",
+            ".git",
+            ".devforge",
+            "venv",
+            ".venv",
+            "env",
+            "dist",
+            "build",
+            "node_modules",
+            ".egg-info",
         }
-        
-        for pattern in ignore_patterns:
-            if pattern in path.parts:
-                return True
-        
-        return False
-    
-    def get_stats(self) -> Dict:
-        """Get impact analyzer statistics"""
-        return {
-            "total_files": len(self.dependencies),
-            "total_dependencies": sum(len(deps) for deps in self.dependencies.values()),
-            "business_features": len(self.business_features),
-            "critical_features": len([f for f in self.business_features.values() if f.importance == "CRITICAL"])
+        for path in self.root.rglob("*.py"):
+            try:
+                if any(part in IGNORE for part in path.parts):
+                    continue
+                yield path
+            except Exception:
+                continue
+
+    def _infer_feature_tags(self, text: str) -> List[str]:
+        """Crude but useful keyword-based feature tagging."""
+        tags = set()
+        keyword_map = {
+            "auth": ["auth", "login", "logout", "signup", "jwt", "token"],
+            "payment": ["payment", "billing", "invoice", "stripe", "paypal"],
+            "orchestration": ["orchestrator", "coordinator", "scheduler", "pipeline"],
+            "nuclear": ["dev_nuclear", "nuclear", "cluster", "arbiter"],
+            "patching": ["patch", "patcher", "forge"],
+            "security": ["security", "xss", "csrf", "encryption", "cipher"],
         }
 
+        for tag, kws in keyword_map.items():
+            if any(k in text for k in kws):
+                tags.add(tag)
+
+        return sorted(tags)
+
+    def _normalize_path(self, path) -> str:
+        """Normalize to relative POSIX-style path from root."""
+        if isinstance(path, Path):
+            rel = path.relative_to(self.root)
+        else:
+            rel = Path(path)
+        return rel.as_posix()
+
+    def _module_token_from_path(self, rel_path: str) -> str:
+        """
+        Convert a relative file path into a module token key used in reverse_dependencies.
+        E.g. 'app/impact_analyzer.py' -> 'impact_analyzer'
+        """
+        return Path(rel_path).stem
+
+
+# ======================================================================
+# CLI (optional manual usage)
+# ======================================================================
 
 if __name__ == "__main__":
     import sys
-    
-    repo = sys.argv[1] if len(sys.argv) > 1 else "."
-    
-    print("📊 Initializing Impact Analyzer...")
-    analyzer = ImpactAnalyzer(repo)
-    
-    stats = analyzer.get_stats()
-    print(f"✅ Analyzed {stats['total_files']} files")
-    print(f"✅ Mapped {stats['business_features']} business features")
-    print(f"✅ Identified {stats['critical_features']} critical features")
-    
-    if len(sys.argv) > 2:
-        file_to_analyze = sys.argv[2]
-        print(f"\n📊 Analyzing impact of changes to: {file_to_analyze}")
-        
-        report = analyzer.analyze_change(file_to_analyze)
-        print("\n" + analyzer.format_report(report))
+    from app.temporal_inteligence import TemporalIntelligence  # type: ignore
+    from app.oracle_analyzer import OracleAnalyzer             # type: ignore
+    from app.project_memory import ProjectMemory               # type: ignore
+    from app.codebase_indexer import CodebaseIndexer           # type: ignore
+
+    root = sys.argv[1] if len(sys.argv) > 1 else "."
+    print(f"[ImpactAnalyzer] Scanning: {root}")
+
+    memory = None
+    temporal = None
+    oracle = None
+    indexer = None
+
+    try:
+        memory = ProjectMemory(root)
+    except Exception:
+        pass
+
+    try:
+        temporal = TemporalIntelligence(root)
+    except Exception:
+        pass
+
+    try:
+        oracle = OracleAnalyzer(root)
+    except Exception:
+        pass
+
+    try:
+        indexer = CodebaseIndexer(root, quiet=True)
+        indexer.index()
+    except Exception:
+        pass
+
+    analyzer = ImpactAnalyzer(
+        project_root=root,
+        indexer=indexer,
+        oracle=oracle,
+        temporal=temporal,
+        memory=memory,
+        quiet=False,
+    )
+
+    total = analyzer.calculate_total_risk()
+    print(f"Total project risk: {total:.2f}")
+
+    last = analyzer.last_summary()
+    if last:
+        print(f"High-risk files: {len(last.high_risk_files)}")
+        for fi in last.high_risk_files[:5]:
+            print(f"  - {fi.file_path} (score={fi.risk_score:.1f})")
