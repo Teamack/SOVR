@@ -172,6 +172,86 @@ class LLMCaller:
 
 
 # ---------------------------------------------------------
+# LLM SESSION WRAPPER (Used by ForgeAgent)
+# ---------------------------------------------------------
+
+class LLMSession:
+    """
+    Higher-level LLM interface used by ForgeAgent and other SOVR components.
+
+    Provides a unified complete() method that handles system/user message separation
+    and provider selection via environment variables.
+    """
+
+    def __init__(self, provider: str = None, api_key: str = None):
+        """
+        Initialize LLM session.
+
+        Args:
+            provider: LLM provider ('claude', 'gpt', 'mistral', 'local').
+                     If None, auto-detects from available API keys.
+            api_key: Optional explicit API key (otherwise uses env vars).
+        """
+        self.provider = provider or self._detect_provider()
+        self._caller = None
+        self._api_key = api_key
+
+    def _detect_provider(self) -> str:
+        """Auto-detect available LLM provider from environment."""
+        import os
+
+        # Prefer Claude, then GPT, then Mistral, then local
+        if os.getenv("ANTHROPIC_API_KEY"):
+            return "claude"
+        if os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_KEY"):
+            return "gpt"
+        if os.getenv("MISTRAL_API_KEY"):
+            return "mistral"
+        return "local"
+
+    def _get_caller(self) -> LLMCaller:
+        """Lazy initialization of LLMCaller."""
+        if self._caller is None:
+            self._caller = LLMCaller(provider=self.provider, api_key=self._api_key)
+        return self._caller
+
+    def complete(
+        self,
+        system_message: str = "",
+        user_message: str = "",
+        temperature: float = 0.1,
+    ) -> str:
+        """
+        Generate a completion with system and user messages.
+
+        Args:
+            system_message: System prompt/instructions
+            user_message: User query/task
+            temperature: Generation temperature (currently ignored by underlying caller)
+
+        Returns:
+            Generated response text
+        """
+        # Combine system and user messages for the underlying caller
+        full_prompt = ""
+        if system_message:
+            full_prompt += f"[SYSTEM]\n{system_message}\n\n"
+        if user_message:
+            full_prompt += f"[USER]\n{user_message}"
+
+        if not full_prompt.strip():
+            return ""
+
+        caller = self._get_caller()
+        return caller.generate_patches(full_prompt.strip())
+
+    def generate(self, prompt: str) -> str:
+        """Simple generation without system/user separation."""
+        caller = self._get_caller()
+        return caller.generate_patches(prompt)
+
+
+# ---------------------------------------------------------
 # MANUAL TEST BLOCK
 # ---------------------------------------------------------
 

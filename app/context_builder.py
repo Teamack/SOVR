@@ -58,6 +58,24 @@ class ContextBuilder:
     # PUBLIC API
     # ============================================================
 
+    def build_from_task(self, task: str) -> str:
+        """
+        Build context automatically by finding relevant files for a task.
+
+        This is a convenience method that:
+        1. Uses the indexer to find files relevant to the task
+        2. Builds the full context from those files
+
+        Args:
+            task: Natural language task description
+
+        Returns:
+            Structured context string for LLM consumption
+        """
+        # Find relevant files using the indexer
+        relevant_files = self.indexer.find_relevant_files(task, max_files=self.max_files)
+        return self.build_context(task, relevant_files)
+
     def build_context(self, task: str, relevant_files: List[str]) -> str:
         """Build full, structured prompt context for a given task."""
 

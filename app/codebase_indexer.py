@@ -80,7 +80,7 @@ class CodebaseIndexer:
         self.files.clear()
         self.imports.clear()
         self.classes.clear()
-       	self.functions.clear()
+        self.functions.clear()
         self.keywords.clear()
         self.module_index.clear()
         self.total_files = 0

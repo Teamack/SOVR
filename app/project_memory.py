@@ -1233,6 +1233,138 @@ class ProjectMemory:
         }
 
     # ------------------------------------------------------------
+    # PATCH LOGGING (Used by ForgeAgent and MemoryGrid)
+    # ------------------------------------------------------------
+
+    def log_patch_success(
+        self,
+        task: str,
+        patches: Dict[str, str],
+        oracle: Optional[Dict] = None,
+        temporal: Optional[int] = None,
+    ) -> str:
+        """
+        Log a successful patch application.
+
+        Args:
+            task: The task description that generated the patch
+            patches: Dict of {file_path: new_content}
+            oracle: Optional oracle impact data
+            temporal: Optional temporal score
+
+        Returns:
+            Event ID
+        """
+        event = {
+            "kind": "patch_success",
+            "status": "applied",
+            "agent": "forge",
+            "task": task,
+            "files": list(patches.keys()),
+            "patch_id": self._generate_patch_id(task, patches),
+            "oracle_impact": oracle,
+            "temporal_score": temporal,
+        }
+        return self.record_event(event)
+
+    def log_patch_failure(
+        self,
+        task: str,
+        patches: Dict[str, str],
+        errors: List[str] = None,
+        warnings: List[str] = None,
+        output: str = "",
+    ) -> str:
+        """
+        Log a failed patch attempt.
+
+        Args:
+            task: The task description that generated the patch
+            patches: Dict of {file_path: new_content}
+            errors: List of error messages
+            warnings: List of warning messages
+            output: Raw test/simulation output
+
+        Returns:
+            Event ID
+        """
+        event = {
+            "kind": "patch_attempt",
+            "status": "sim_failed",
+            "agent": "forge",
+            "task": task,
+            "files": list(patches.keys()),
+            "patch_id": self._generate_patch_id(task, patches),
+            "error_summary": "; ".join(errors[:3]) if errors else "",
+            "error_details": output[:500] if output else "",
+            "tags": ["failure", "simulation"],
+        }
+        return self.record_event(event)
+
+    def _generate_patch_id(self, task: str, patches: Dict[str, str]) -> str:
+        """Generate a unique patch ID."""
+        import hashlib
+        content = f"{task}:{','.join(sorted(patches.keys()))}"
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+
+    # ------------------------------------------------------------
+    # DECISION QUERIES (Used by ForgeAgent and MemoryGrid)
+    # ------------------------------------------------------------
+
+    def latest_decisions(self, limit: int = 10) -> List[str]:
+        """
+        Get the most recent architectural decisions as formatted strings.
+
+        Args:
+            limit: Maximum number of decisions to return
+
+        Returns:
+            List of decision summaries
+        """
+        if not self.decisions:
+            return []
+
+        # Sort by created_at descending
+        sorted_decisions = sorted(
+            self.decisions.values(),
+            key=lambda d: d.created_at,
+            reverse=True,
+        )
+
+        result = []
+        for d in sorted_decisions[:limit]:
+            summary = f"[{d.title}] {d.decision}"
+            if d.reason:
+                summary += f" (Reason: {d.reason})"
+            result.append(summary)
+
+        return result
+
+    def log_event(
+        self,
+        kind: str,
+        payload: dict,
+        source: str = "memory",
+    ) -> str:
+        """
+        Convenience method for logging generic events.
+
+        Args:
+            kind: Event type
+            payload: Event data
+            source: Source identifier
+
+        Returns:
+            Event ID
+        """
+        event = {
+            "kind": kind,
+            "source": source,
+            **payload,
+        }
+        return self.record_event(event)
+
+    # ------------------------------------------------------------
     # SMALL UTILS
     # ------------------------------------------------------------
 
