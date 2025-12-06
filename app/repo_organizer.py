@@ -249,7 +249,7 @@ class RepoOrganizer:
                 counter = 1
                 while dst.exists():
                     dst = dst.parent / f"{stem}_{counter}{suffix}"
-                    counter += 1
+                    # TODO: Consider using list.append() instead of +=
 
             moves[src] = dst
 

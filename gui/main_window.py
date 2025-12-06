@@ -245,21 +245,37 @@ class MessageBus:
 # MAIN APPLICATION
 # ============================================================================
 
+def _set_windows_app_id():
+    """Set Windows AppUserModelID so taskbar shows our icon, not Python's."""
+    try:
+        import ctypes
+        # Set a unique app ID for SOVR
+        app_id = "Teamack.SOVR.DevAgent.1.0"
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass  # Not on Windows or failed
+
+
 class SOVRApplication:
     """Main SOVR GUI Application."""
 
     def __init__(self):
+        # Set Windows app ID BEFORE creating Tk window
+        _set_windows_app_id()
+
         self.root = tk.Tk()
         self.root.title("SOVR - Self-Optimizing Versioning Repository")
         self.root.geometry("1400x900")
         self.root.minsize(1200, 700)
 
-        # Set icon if available
+        # Set icon if available - this affects both window AND taskbar on Windows
         try:
-            icon_path = PROJECT_ROOT / "assets" / "icon.ico"
+            icon_path = PROJECT_ROOT / "docs" / "app_icon.ico"
             if icon_path.exists():
-                self.root.iconbitmap(str(icon_path))
-        except:
+                self.root.iconbitmap(default=str(icon_path))
+                # Also set for all toplevel windows
+                self.root.wm_iconbitmap(str(icon_path))
+        except Exception:
             pass
 
         # Configure dark background
@@ -274,15 +290,23 @@ class SOVRApplication:
         # Project state
         self.project_root: Optional[Path] = None
         self.agents: Dict[str, Any] = {}
+        self.agent_cards: Dict[str, ttk.Frame] = {}  # Store agent card references
         self.is_auditing = False
+        self.healing_session = None  # Store for applying fixes
 
         # Build UI
         self._build_ui()
 
+        # Set up message handlers BEFORE starting any async operations
+        self._setup_message_handlers()
+
         # Start message processing
         self.message_bus.process_pending(self.root)
 
-        # Auto-audit on startup
+        # Use current directory as default project
+        self._set_project(PROJECT_ROOT)
+
+        # Auto-audit on startup (after handlers are set up)
         self.root.after(500, self._run_self_audit)
 
     def _build_ui(self):
@@ -387,6 +411,11 @@ class SOVRApplication:
         self.logs_frame = ttk.Frame(self.notebook)
         self.notebook.add(self.logs_frame, text="  Logs  ")
         self._build_logs_panel()
+
+        # About tab
+        self.about_frame = ttk.Frame(self.notebook)
+        self.notebook.add(self.about_frame, text="  About  ")
+        self._build_about_panel()
 
     def _build_dashboard(self):
         """Build dashboard with health metrics."""
@@ -632,6 +661,7 @@ class SOVRApplication:
             ["Generate Patches", "Apply Patches", "Rollback"],
             row=0, col=0,
         )
+        self.agent_cards["ForgeAgent"] = self.forge_card
 
         # OracleAnalyzer card
         self.oracle_card = self._create_agent_card(
@@ -641,6 +671,7 @@ class SOVRApplication:
             ["Run Analysis", "Security Scan", "View Report"],
             row=0, col=1,
         )
+        self.agent_cards["OracleAnalyzer"] = self.oracle_card
 
         # TemporalIntelligence card
         self.temporal_card = self._create_agent_card(
@@ -650,6 +681,7 @@ class SOVRApplication:
             ["Analyze History", "Predict Bugs", "Export Timeline"],
             row=1, col=0,
         )
+        self.agent_cards["TemporalIntelligence"] = self.temporal_card
 
         # ImpactAnalyzer card
         self.impact_card = self._create_agent_card(
@@ -659,6 +691,7 @@ class SOVRApplication:
             ["Calculate Risk", "Analyze Files", "View Dependencies"],
             row=1, col=1,
         )
+        self.agent_cards["ImpactAnalyzer"] = self.impact_card
 
         # MemoryGrid card
         self.memgrid_card = self._create_agent_card(
@@ -668,6 +701,7 @@ class SOVRApplication:
             ["View Hotspots", "Build Context", "View Profiles"],
             row=2, col=0,
         )
+        self.agent_cards["MemoryGrid"] = self.memgrid_card
 
         # CodebaseIndexer card
         self.indexer_card = self._create_agent_card(
@@ -677,6 +711,7 @@ class SOVRApplication:
             ["Reindex", "Search Files", "Export Index"],
             row=2, col=1,
         )
+        self.agent_cards["CodebaseIndexer"] = self.indexer_card
 
     def _create_agent_card(self, parent, name: str, description: str,
                            actions: List[str], row: int, col: int) -> ttk.Frame:
@@ -949,6 +984,97 @@ class SOVRApplication:
 
         self._log("SOVR GUI initialized", "info")
 
+    def _build_about_panel(self):
+        """Build about panel with branding."""
+        # Center container
+        center_frame = ttk.Frame(self.about_frame)
+        center_frame.pack(expand=True, pady=50)
+
+        # Try to load and display the Teamack logo
+        try:
+            from PIL import Image, ImageTk
+            logo_path = PROJECT_ROOT / "docs" / "Teamack.png"
+            if logo_path.exists():
+                img = Image.open(logo_path)
+                # Resize to reasonable size
+                img = img.resize((200, 200), Image.Resampling.LANCZOS)
+                self.logo_image = ImageTk.PhotoImage(img)
+                logo_label = ttk.Label(center_frame, image=self.logo_image)
+                logo_label.pack(pady=20)
+        except ImportError:
+            # PIL not available, show text instead
+            ttk.Label(
+                center_frame,
+                text="TEAMACK",
+                font=(SOVRTheme.FONT_FAMILY, 36, "bold"),
+                foreground=SOVRTheme.ACCENT_PRIMARY,
+            ).pack(pady=20)
+        except Exception:
+            pass
+
+        # Title
+        ttk.Label(
+            center_frame,
+            text="SOVR",
+            style="Title.TLabel",
+            font=(SOVRTheme.FONT_FAMILY, 48, "bold"),
+        ).pack(pady=10)
+
+        ttk.Label(
+            center_frame,
+            text="Self-Optimizing Versioning Repository",
+            style="Subtitle.TLabel",
+            font=(SOVRTheme.FONT_FAMILY, 16),
+        ).pack()
+
+        ttk.Label(
+            center_frame,
+            text="Version 0.1.0",
+            style="Subtitle.TLabel",
+        ).pack(pady=10)
+
+        # Description
+        desc_text = (
+            "An AI-powered development agent that generates, simulates,\n"
+            "validates, and applies code patches with multi-layer memory,\n"
+            "temporal intelligence, and proactive health monitoring."
+        )
+        ttk.Label(
+            center_frame,
+            text=desc_text,
+            style="Subtitle.TLabel",
+            justify=tk.CENTER,
+        ).pack(pady=20)
+
+        # Built by Teamack
+        ttk.Label(
+            center_frame,
+            text="Built by Teamack",
+            font=(SOVRTheme.FONT_FAMILY, 14, "bold"),
+            foreground=SOVRTheme.ACCENT_SECONDARY,
+        ).pack(pady=20)
+
+        # Features list
+        features_frame = ttk.LabelFrame(center_frame, text="Key Features")
+        features_frame.pack(fill=tk.X, padx=50, pady=20)
+
+        features = [
+            "ForgeAgent - Intelligent patch generation and application",
+            "OracleAnalyzer - Static analysis and health monitoring",
+            "TemporalIntelligence - Git history and bug prediction",
+            "ImpactAnalyzer - Change risk assessment",
+            "MemoryGrid - Unified context and learning",
+            "Self-Healing - Autonomous issue detection and fixing",
+            "Multi-Agent Debate - Collaborative decision making",
+        ]
+
+        for feature in features:
+            ttk.Label(
+                features_frame,
+                text=f"  {feature}",
+                style="Subtitle.TLabel",
+            ).pack(anchor=tk.W, pady=2, padx=10)
+
     def _build_status_bar(self):
         """Build status bar."""
         status_bar = ttk.Frame(self.main_frame)
@@ -1196,41 +1322,162 @@ class SOVRApplication:
         try:
             result = None
 
-            if agent_name == "OracleAnalyzer":
+            # Map agent names to their keys in self.agents
+            agent_key_map = {
+                "ForgeAgent": "forge",
+                "OracleAnalyzer": "oracle",
+                "TemporalIntelligence": "temporal",
+                "ImpactAnalyzer": "impact",
+                "MemoryGrid": "memgrid",
+                "CodebaseIndexer": "indexer",
+            }
+
+            # Check if agent is initialized
+            agent_key = agent_key_map.get(agent_name)
+            agent = self.agents.get(agent_key) if agent_key else None
+
+            if not agent:
+                self.message_bus.publish("agent_result", agent_name, {
+                    "error": f"{agent_name} is not initialized. Please wait for initialization to complete or check the Logs tab for errors."
+                })
+                return
+
+            if agent_name == "ForgeAgent":
+                forge = agent
+                if forge:
+                    if action == "Generate Patches":
+                        result = "ForgeAgent ready.\nUse the Task Execution tab to generate patches."
+                    elif action == "Apply Patches":
+                        result = "Use Task Execution to apply patches.\nPatches are auto-applied after simulation."
+                    elif action == "Rollback":
+                        result = "Rollback available in .devforge/backups/"
+
+            elif agent_name == "OracleAnalyzer":
+                oracle = agent
                 if action == "Run Analysis":
-                    oracle = self.agents.get("oracle")
-                    if oracle:
-                        report = oracle.run_full_analysis()
-                        result = oracle.format_report(report)
+                    report = oracle.run_full_analysis()
+                    result = oracle.format_report(report)
+                elif action == "Security Scan":
+                    report = oracle.run_full_analysis()
+                    security_issues = [i for i in report.issues if i.category == "security"]
+                    if security_issues:
+                        result = "SECURITY SCAN RESULTS:\n" + "=" * 40 + "\n\n"
+                        for issue in security_issues:
+                            result += f"[{issue.severity}] {issue.file_path}:{issue.line_number}\n"
+                            result += f"  {issue.title}\n"
+                            result += f"  {issue.description}\n\n"
+                    else:
+                        result = "No security issues detected."
+                elif action == "View Report":
+                    report = oracle.run_full_analysis()
+                    result = oracle.format_report(report)
 
             elif agent_name == "TemporalIntelligence":
+                temporal = agent
                 if action == "Analyze History":
-                    temporal = self.agents.get("temporal")
-                    if temporal:
-                        stats = temporal.get_stats()
-                        result = json.dumps(stats, indent=2)
+                    stats = temporal.get_stats()
+                    result = "TEMPORAL ANALYSIS:\n" + "=" * 40 + "\n\n"
+                    result += json.dumps(stats, indent=2)
                 elif action == "Predict Bugs":
-                    temporal = self.agents.get("temporal")
-                    if temporal:
-                        predictions = temporal.predict_future_bugs()
-                        result = "\n".join([
-                            f"- {p.file_path}: {p.reasoning} (confidence: {p.confidence:.0%})"
-                            for p in predictions[:10]
-                        ])
+                    predictions = temporal.predict_future_bugs()
+                    if predictions:
+                        result = "BUG PREDICTIONS:\n" + "=" * 40 + "\n\n"
+                        for p in predictions[:15]:
+                            result += f"File: {p.file_path}\n"
+                            result += f"  Confidence: {p.confidence:.0%}\n"
+                            result += f"  Pattern: {p.historical_pattern}\n"
+                            result += f"  Reason: {p.reasoning}\n"
+                            if p.suggested_fix:
+                                result += f"  Fix: {p.suggested_fix}\n"
+                            result += "\n"
+                    else:
+                        result = "No bug predictions available."
+                elif action == "Export Timeline":
+                    output_file = str(self.project_root / ".devforge" / "timeline.json")
+                    temporal.export_timeline(output_file)
+                    result = f"Timeline exported to:\n{output_file}"
+
+            elif agent_name == "ImpactAnalyzer":
+                impact = agent
+                if action == "Calculate Risk":
+                    total_risk = impact.calculate_total_risk()
+                    result = f"PROJECT RISK ANALYSIS:\n" + "=" * 40 + "\n\n"
+                    result += f"Total Risk Score: {total_risk:.1f}/100\n\n"
+                    summary = impact.last_summary()
+                    if summary:
+                        result += f"High Risk Files: {len(summary.high_risk_files)}\n"
+                        result += f"Medium Risk Files: {len(summary.medium_risk_files)}\n"
+                        result += f"Low Risk Files: {len(summary.low_risk_files)}\n"
+                elif action == "Analyze Files":
+                    total_risk = impact.calculate_total_risk()
+                    summary = impact.last_summary()
+                    if summary and summary.high_risk_files:
+                        result = "HIGH RISK FILES:\n" + "=" * 40 + "\n\n"
+                        for f in summary.high_risk_files[:10]:
+                            result += f"File: {f.file_path}\n"
+                            result += f"  Risk Score: {f.risk_score:.1f}\n"
+                            result += f"  Features: {', '.join(f.features)}\n"
+                            result += f"  Reasons:\n"
+                            for r in f.reasons[:3]:
+                                result += f"    - {r}\n"
+                            result += "\n"
+                    else:
+                        result = "No high-risk files detected."
+                elif action == "View Dependencies":
+                    result = "DEPENDENCY GRAPH:\n" + "=" * 40 + "\n\n"
+                    for file_path, deps in list(impact.dependency_graph.items())[:20]:
+                        if deps:
+                            result += f"{file_path}:\n"
+                            for dep in list(deps)[:5]:
+                                result += f"  -> {dep}\n"
+
+            elif agent_name == "MemoryGrid":
+                memgrid = agent
+                if action == "View Hotspots":
+                    hotspots = memgrid.get_hotspots(limit=20)
+                    if hotspots:
+                        result = "CODE HOTSPOTS:\n" + "=" * 40 + "\n\n"
+                        for h in hotspots:
+                            result += f"File: {h.file_path}\n"
+                            result += f"  Impact: {h.impact_score:.1f}, Churn: {h.churn_score:.1f}\n\n"
+                    else:
+                        result = "No hotspots detected."
+                elif action == "Build Context":
+                    context = memgrid.get_agent_context("general")
+                    result = "AGENT CONTEXT:\n" + "=" * 40 + "\n\n"
+                    result += json.dumps(context, indent=2, default=str)
+                elif action == "View Profiles":
+                    result = "FILE PROFILES:\n" + "=" * 40 + "\n\n"
+                    result += f"Total profiles: {len(memgrid.file_profiles)}\n"
+                    for path, profile in list(memgrid.file_profiles.items())[:10]:
+                        result += f"\n{path}:\n"
+                        result += f"  Risk: {profile.risk_score:.1f}\n"
 
             elif agent_name == "CodebaseIndexer":
+                indexer = agent
                 if action == "Reindex":
-                    indexer = self.agents.get("indexer")
-                    if indexer:
-                        indexer.index()
-                        stats = indexer.get_stats()
-                        result = json.dumps(stats, indent=2)
+                    indexer.index()
+                    stats = indexer.get_stats()
+                    result = "REINDEX COMPLETE:\n" + "=" * 40 + "\n\n"
+                    result += json.dumps(stats, indent=2)
+                elif action == "Search Files":
+                    result = "Use the search in Memory tab or provide a query."
+                elif action == "Export Index":
+                    output_file = str(self.project_root / ".devforge" / "codebase_index.json")
+                    indexer.export_index(output_file)
+                    result = f"Index exported to:\n{output_file}"
 
             if result:
                 self.message_bus.publish("agent_result", agent_name, {"result": result})
+            else:
+                self.message_bus.publish("agent_result", agent_name, {
+                    "result": f"Agent '{agent_name}' action '{action}' completed."
+                })
 
         except Exception as e:
-            self.message_bus.publish("agent_result", agent_name, {"error": str(e)})
+            import traceback
+            error_detail = f"{str(e)}\n{traceback.format_exc()}"
+            self.message_bus.publish("agent_result", agent_name, {"error": error_detail})
 
     def _start_debate(self):
         """Start a debate."""
@@ -1417,12 +1664,156 @@ class SOVRApplication:
 
     def _auto_fix_issues(self):
         """Attempt to auto-fix detected issues."""
-        messagebox.showinfo(
-            "Auto-Fix",
-            "Auto-fix will analyze issues and generate patches.\n"
-            "This feature uses the ForgeAgent to create fixes."
+        if not self.project_root:
+            messagebox.showwarning("No Project", "Please select a project first.")
+            return
+
+        # Ask for confirmation
+        result = messagebox.askyesno(
+            "Auto-Fix Issues",
+            "This will analyze issues and attempt to automatically fix them.\n\n"
+            "Auto-fixable issues include:\n"
+            "- Unused dependencies\n"
+            "- Simple code smell patterns\n"
+            "- String concatenation in loops\n\n"
+            "Fixes will be validated before applying.\n"
+            "Continue?"
         )
-        # TODO: Implement auto-fix logic
+
+        if not result:
+            return
+
+        self._show_progress("Running self-healing analysis...")
+        self._log("Starting auto-fix analysis...", "info")
+
+        thread = threading.Thread(target=self._auto_fix_thread, daemon=True)
+        thread.start()
+
+    def _auto_fix_thread(self):
+        """Background thread for auto-fix."""
+        try:
+            from app.self_healing import SelfHealingEngine
+
+            def progress_callback(message: str, progress: float):
+                self.message_bus.publish("autofix", "progress", {
+                    "message": message,
+                    "progress": progress,
+                })
+
+            engine = SelfHealingEngine(
+                project_root=str(self.project_root),
+                oracle=self.agents.get("oracle"),
+                forge=self.agents.get("forge"),
+                memory=self.agents.get("memory"),
+                on_progress=progress_callback,
+                quiet=True,
+            )
+
+            # Analyze and propose fixes
+            session = engine.analyze_and_propose_fixes()
+
+            if session.fixes_proposed == 0:
+                self.message_bus.publish("autofix", "complete", {
+                    "message": "No auto-fixable issues found.",
+                    "fixes_proposed": 0,
+                    "fixes_applied": 0,
+                })
+                return
+
+            # Get recommendations
+            recommendations = engine.get_optimization_recommendations()
+
+            # Store for later use when applying
+            self.healing_session = session
+            self.healing_engine = engine
+
+            self.message_bus.publish("autofix", "proposals", {
+                "session": session,
+                "fixes": [
+                    {
+                        "id": f.fix_id,
+                        "title": f.issue_title,
+                        "file": f.file_path,
+                        "confidence": f.confidence,
+                        "risk": f.risk_level,
+                        "description": f.description,
+                    }
+                    for f in session.proposed_fixes
+                ],
+                "recommendations": recommendations,
+            })
+
+        except Exception as e:
+            self.message_bus.publish("autofix", "error", {"error": str(e)})
+
+    def _apply_proposed_fixes(self):
+        """Apply the proposed fixes from the healing session."""
+        if not self.healing_session or not hasattr(self, 'healing_engine'):
+            messagebox.showwarning("No Fixes", "No fixes have been proposed. Run Auto-Fix first.")
+            return
+
+        # Get list of fix IDs to apply (only low and medium risk by default)
+        safe_fixes = [
+            f.fix_id for f in self.healing_session.proposed_fixes
+            if f.risk_level in ("LOW", "MEDIUM") and f.confidence >= 0.6
+        ]
+
+        if not safe_fixes:
+            messagebox.showinfo(
+                "No Safe Fixes",
+                "No fixes meet the safety criteria (LOW/MEDIUM risk with 60%+ confidence).\n"
+                "High risk fixes require manual review."
+            )
+            return
+
+        # Confirm with user
+        result = messagebox.askyesno(
+            "Apply Fixes",
+            f"Ready to apply {len(safe_fixes)} safe fixes.\n\n"
+            f"These are LOW/MEDIUM risk fixes with 60%+ confidence.\n"
+            f"Files will be backed up before modification.\n\n"
+            f"Continue?"
+        )
+
+        if not result:
+            return
+
+        self._show_progress("Applying fixes...")
+        self._log(f"Applying {len(safe_fixes)} fixes...", "info")
+
+        thread = threading.Thread(
+            target=self._apply_fixes_thread,
+            args=(safe_fixes,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _apply_fixes_thread(self, fix_ids: List[str]):
+        """Background thread for applying fixes."""
+        try:
+            # Apply the fixes
+            session = self.healing_engine.apply_fixes(
+                self.healing_session,
+                fix_ids=fix_ids,
+                auto_rollback=True,
+            )
+
+            self.message_bus.publish("autofix", "applied", {
+                "fixes_applied": session.fixes_applied,
+                "fixes_successful": session.fixes_successful,
+                "fixes_failed": session.fixes_failed,
+                "results": [
+                    {
+                        "fix_id": r.fix_id,
+                        "success": r.success,
+                        "error": r.error_message,
+                    }
+                    for r in session.results
+                ],
+            })
+
+        except Exception as e:
+            self.message_bus.publish("autofix", "error", {"error": str(e)})
 
     def _export_report(self):
         """Export health report to file."""
@@ -1629,7 +2020,17 @@ class SOVRApplication:
                 self._log("All agents initialized", "success")
             elif msg.component == "error":
                 self._log(f"Agent init error: {msg.data['error']}", "error")
+                # Mark all agents as failed
+                for card in self.agent_cards.values():
+                    card.status_indicator.itemconfig(1, fill=SOVRTheme.ACCENT_ERROR)
+                    card.status_label.config(text="Init failed")
             else:
+                # Update specific agent card status
+                agent_name = msg.component
+                if agent_name in self.agent_cards:
+                    card = self.agent_cards[agent_name]
+                    card.status_indicator.itemconfig(1, fill=SOVRTheme.ACCENT_SUCCESS)
+                    card.status_label.config(text="Ready")
                 self._log(f"{msg.component} ready", "info")
 
         def handle_agent_result(msg: GUIMessage):
@@ -1643,15 +2044,114 @@ class SOVRApplication:
                 self.task_output.see(tk.END)
                 self.task_output.config(state=tk.DISABLED)
 
+        def handle_autofix(msg: GUIMessage):
+            if msg.component == "progress":
+                self._log(f"Auto-fix: {msg.data['message']}", "info")
+
+            elif msg.component == "proposals":
+                fixes = msg.data["fixes"]
+                recommendations = msg.data.get("recommendations", [])
+
+                self._hide_progress()
+                self._log(f"Found {len(fixes)} auto-fixable issues", "success")
+
+                # Count safe fixes
+                safe_count = sum(1 for f in fixes if f['risk'] in ("LOW", "MEDIUM") and f['confidence'] >= 0.6)
+
+                # Show results in a dialog
+                details = f"Found {len(fixes)} auto-fixable issues:\n\n"
+                for fix in fixes[:10]:
+                    details += f"[{fix['risk']}] {fix['title']}\n"
+                    details += f"  File: {fix['file']}\n"
+                    details += f"  Confidence: {fix['confidence']:.0%}\n\n"
+
+                if len(fixes) > 10:
+                    details += f"... and {len(fixes) - 10} more\n\n"
+
+                if recommendations:
+                    details += "Recommendations:\n"
+                    for rec in recommendations[:5]:
+                        details += f"[{rec.get('priority', 'INFO')}] {rec.get('title', '')}\n"
+
+                # Update recommendations panel
+                self.recommendations_text.config(state=tk.NORMAL)
+                self.recommendations_text.delete("1.0", tk.END)
+                self.recommendations_text.insert("1.0", details)
+                self.recommendations_text.config(state=tk.DISABLED)
+
+                # Ask if user wants to apply safe fixes
+                if safe_count > 0:
+                    result = messagebox.askyesno(
+                        "Apply Fixes?",
+                        f"Found {len(fixes)} auto-fixable issues.\n"
+                        f"{safe_count} fixes are safe to apply (LOW/MEDIUM risk, 60%+ confidence).\n\n"
+                        f"Would you like to apply the safe fixes now?"
+                    )
+                    if result:
+                        self._apply_proposed_fixes()
+                else:
+                    messagebox.showinfo(
+                        "Auto-Fix Analysis Complete",
+                        f"Found {len(fixes)} issues, but none meet the safety criteria.\n\n"
+                        "High risk fixes require manual review.\n"
+                        "See the Recommendations panel for details."
+                    )
+
+            elif msg.component == "applied":
+                self._hide_progress()
+                applied = msg.data["fixes_applied"]
+                success = msg.data["fixes_successful"]
+                failed = msg.data["fixes_failed"]
+
+                self._log(f"Applied {applied} fixes: {success} successful, {failed} failed",
+                         "success" if failed == 0 else "warning")
+
+                # Show results
+                result_text = f"Fix Application Complete\n\n"
+                result_text += f"Applied: {applied}\n"
+                result_text += f"Successful: {success}\n"
+                result_text += f"Failed: {failed}\n\n"
+
+                for r in msg.data.get("results", []):
+                    status = "OK" if r["success"] else "FAILED"
+                    result_text += f"[{status}] {r['fix_id']}"
+                    if r.get("error"):
+                        result_text += f" - {r['error']}"
+                    result_text += "\n"
+
+                messagebox.showinfo("Fixes Applied",
+                    f"Applied {applied} fixes.\n"
+                    f"Successful: {success}\n"
+                    f"Failed: {failed}\n\n"
+                    f"Run 'Refresh Metrics' to see updated health score."
+                )
+
+                # Re-run audit to show updated state
+                self.root.after(500, self._run_self_audit)
+
+            elif msg.component == "complete":
+                self._hide_progress()
+                self._log(msg.data.get("message", "Auto-fix complete"), "success")
+                messagebox.showinfo("Auto-Fix", msg.data.get("message", "Complete"))
+
+            elif msg.component == "error":
+                self._hide_progress()
+                self._log(f"Auto-fix error: {msg.data['error']}", "error")
+                messagebox.showerror("Auto-Fix Error", msg.data["error"])
+
         self.message_bus.subscribe("audit", handle_audit)
         self.message_bus.subscribe("task", handle_task)
         self.message_bus.subscribe("debate", handle_debate)
         self.message_bus.subscribe("agent_init", handle_agent_init)
         self.message_bus.subscribe("agent_result", handle_agent_result)
+        self.message_bus.subscribe("autofix", handle_autofix)
 
     def run(self):
         """Run the application."""
-        self._setup_message_handlers()
+        # Start message bus processing (required for thread-safe UI updates)
+        self.message_bus.process_pending(self.root)
+
+        # Message handlers are already set up in __init__
         self.root.mainloop()
 
 

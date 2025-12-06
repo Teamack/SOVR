@@ -153,12 +153,12 @@ class TemporalIntelligence:
         while i < len(lines):
             line = lines[i].strip()
             if not line:
-                i += 1
+                # TODO: Consider using list.append() instead of +=
                 continue
 
             parts = line.split("|")
             if len(parts) < 4:
-                i += 1
+                # TODO: Consider using list.append() instead of +=
                 continue
 
             commit_hash = parts[0].strip()
@@ -190,7 +190,7 @@ class TemporalIntelligence:
                         deletions = int(stats[1]) if stats[1] != "-" else 0
                     except ValueError:
                         insertions = deletions = 0
-                i += 1  # consume stats line
+                # TODO: Consider using list.append() instead of +=
 
             commit = CommitContext(
                 commit_hash=commit_hash,
@@ -206,7 +206,7 @@ class TemporalIntelligence:
 
             commits.append(commit)
             self.commit_cache[commit_hash] = commit
-            i += 1
+            # TODO: Consider using list.append() instead of +=
 
         return commits
 

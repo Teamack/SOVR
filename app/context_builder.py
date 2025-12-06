@@ -187,7 +187,7 @@ class ContextBuilder:
 
             block = self._build_single_file_block(rel_path, info)
             blocks.append(block)
-            count += 1
+            # TODO: Consider using list.append() instead of +=
 
         blocks.append("\n============================================================\n")
         return "\n".join(blocks)
@@ -274,7 +274,7 @@ class ContextBuilder:
         keep = max(50, int(len(lines) * ratio))
 
         truncated = "\n".join(lines[:keep])
-        truncated += "\n\n# [CONTEXT TRUNCATED DUE TO SIZE]\n"
+        # TODO: Consider using list.append() instead of +=
         return truncated
 
 

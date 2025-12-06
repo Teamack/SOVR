@@ -154,19 +154,120 @@ class LLMCaller:
         return str(res).strip()
 
     # ---------------------------------------------------------
-    # LOCAL OLLAMA IMPLEMENTATION
+    # LOCAL OLLAMA IMPLEMENTATION (Defense-Grade)
     # ---------------------------------------------------------
 
+    # Preferred models in order of capability for code generation
+    LOCAL_MODEL_PRIORITY = [
+        "deepseek-coder:33b",    # Best for complex code
+        "codellama:34b",          # Strong code generation
+        "deepseek-coder:6.7b",   # Good balance
+        "codellama:13b",          # Solid performer
+        "codellama:7b",           # Lightweight
+        "codellama",              # Default tag
+        "llama3.1:8b",           # General purpose fallback
+        "mistral:7b",            # Alternative fallback
+    ]
+
+    def _get_available_ollama_models(self) -> list:
+        """Query Ollama for available models. Air-gap safe."""
+        try:
+            r = requests.get("http://localhost:11434/api/tags", timeout=5)
+            if r.status_code == 200:
+                data = r.json()
+                return [m.get("name", "") for m in data.get("models", [])]
+        except Exception:
+            pass
+        return []
+
+    def _select_best_local_model(self) -> str:
+        """Select the best available local model for code generation."""
+        available = self._get_available_ollama_models()
+        if not available:
+            return "codellama"  # Default, will fail gracefully if not present
+
+        # Check priority list
+        for preferred in self.LOCAL_MODEL_PRIORITY:
+            for available_model in available:
+                # Match base name (ignore version tags)
+                if preferred.split(":")[0] in available_model:
+                    return available_model
+
+        # Return first available as last resort
+        return available[0] if available else "codellama"
+
+    def _check_ollama_health(self) -> dict:
+        """Check Ollama service health. Returns status dict."""
+        status = {
+            "online": False,
+            "models": [],
+            "version": None,
+            "error": None
+        }
+        try:
+            # Check version endpoint
+            r = requests.get("http://localhost:11434/api/version", timeout=3)
+            if r.status_code == 200:
+                status["online"] = True
+                status["version"] = r.json().get("version", "unknown")
+
+            # Get models
+            status["models"] = self._get_available_ollama_models()
+        except requests.exceptions.ConnectionError:
+            status["error"] = "Ollama not running. Start with: ollama serve"
+        except Exception as e:
+            status["error"] = str(e)
+
+        return status
+
     def _call_local_llm(self, prompt: str) -> str:
+        """
+        Call local Ollama LLM. Defense-grade implementation:
+        - Auto-selects best available model
+        - Health checks before call
+        - Extended timeout for air-gapped environments
+        - Graceful degradation with informative errors
+        """
+        # Health check
+        health = self._check_ollama_health()
+        if not health["online"]:
+            error_msg = health.get("error", "Ollama service unavailable")
+            return f"❌ Local LLM offline: {error_msg}\n\nTo start Ollama:\n  1. Install: https://ollama.ai\n  2. Run: ollama serve\n  3. Pull model: ollama pull codellama"
+
+        # Select best model
+        model = self._select_best_local_model()
+
         payload = {
-            "model": "codellama",
+            "model": model,
             "prompt": prompt,
             "stream": False,
+            "options": {
+                "num_ctx": 8192,      # Extended context for code
+                "temperature": 0.1,    # Low temp for deterministic output
+                "top_p": 0.9,
+            }
         }
 
         try:
-            r = requests.post("http://localhost:11434/api/generate", json=payload, timeout=60)
-            return r.json().get("response", "").strip()
+            # Extended timeout for complex code generation
+            r = requests.post(
+                "http://localhost:11434/api/generate",
+                json=payload,
+                timeout=300  # 5 min for large generations
+            )
+
+            if r.status_code != 200:
+                return f"❌ Ollama error ({r.status_code}): {r.text[:200]}"
+
+            response = r.json().get("response", "").strip()
+
+            if not response:
+                return "❌ Empty response from local LLM. Try a different model."
+
+            return response
+
+        except requests.exceptions.Timeout:
+            return f"❌ Local LLM timeout (model: {model}). Consider a smaller model or simpler prompt."
         except Exception as e:
             return f"❌ Local LLM error: {e}"
 

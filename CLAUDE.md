@@ -281,3 +281,32 @@ SOVR/
 - Cluster mode (A/B/C) is future-ready but requires dev_nuclear.py and nuclear_dev.py to be fully implemented
 - Memory grows over time; periodic cleanup of old event logs may be needed
 - Sandbox operations can be memory-intensive (peak ~300MB during simulation)
+
+## Enterprise Evolution Vision
+
+SOVR is being developed toward an enterprise-grade, government-ready platform with the following strategic goals:
+
+### Target Capabilities
+1. **OS-Level Integration**: Evolve into a standalone development environment or deep OS integration
+2. **Defense/Government Ready**: Meet FedRAMP, NIST 800-171, CMMC, and FIPS 140-3 requirements
+3. **Local-First Learning**: On-device AI capabilities without cloud dependency
+4. **Human-AI Department**: True collaborative intelligence with institutional memory
+
+### Active Debates
+Strategic decisions are made through the multi-agent debate system. See `.claude/debates/` for active proposals:
+- `SOVR_ENTERPRISE_EVOLUTION.md` - Core architecture and security requirements
+
+### Security Principles
+- Air-gap capable by default
+- Zero-trust architecture
+- Hardware security module (HSM) integration path
+- Full audit trail with tamper-evident logging
+- FIPS-validated cryptography
+
+### Learning Core Goals
+- Local LLM inference (<100ms latency)
+- On-device model fine-tuning with differential privacy
+- Federated learning for org-wide knowledge without centralization
+- Institutional memory that survives personnel changes
+
+*Built by Teamack*

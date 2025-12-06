@@ -721,10 +721,13 @@ def cmd_set_pref(args: argparse.Namespace) -> None:
     key = args.key
     raw_value = args.value
 
-    # Do a very conservative eval: disabled builtins, no globals.
+    # Use ast.literal_eval for safe parsing of Python literals
+    # This only allows: strings, bytes, numbers, tuples, lists, dicts, sets, booleans, None
+    import ast
     try:
-        value = eval(raw_value, {}, {})  # noqa: S307
-    except Exception:
+        value = ast.literal_eval(raw_value)
+    except (ValueError, SyntaxError):
+        # If it's not a valid Python literal, treat it as a string
         value = raw_value
 
     memory.set_preference(key, value)

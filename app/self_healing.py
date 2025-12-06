@@ -606,23 +606,26 @@ class SelfHealingEngine:
 
     def _load_fix_templates(self) -> Dict[str, Dict]:
         """Load built-in fix templates."""
+        # NOTE: Fix templates should be conservative and not break code.
+        # Most pattern-based fixes are too risky for auto-application.
+        # Complex fixes like string concatenation require LLM-based analysis.
         return {
+            # String concatenation is too complex for regex - mark as needing review
             "String concatenation inside loop": {
-                "description": "Replace += string concatenation with list.append() and join()",
-                "pattern": r"(\w+)\s*\+=\s*([^+\n]+)",
-                "replacement": r"# TODO: Consider using list.append() instead of +=",
-                "base_confidence": 0.6,
+                "description": "String concatenation in loops detected - requires manual optimization",
+                "base_confidence": 0.0,  # Don't auto-fix, just flag
+                "requires_review": True,
             },
             "Use of eval()": {
                 "description": "Replace eval() with safer alternatives",
                 "generator": "remove_eval",
-                "base_confidence": 0.4,
+                "base_confidence": 0.3,
                 "requires_review": True,
             },
             "Use of exec()": {
                 "description": "Replace exec() with safer alternatives",
                 "generator": "remove_exec",
-                "base_confidence": 0.4,
+                "base_confidence": 0.3,
                 "requires_review": True,
             },
             "Unused dependency": {
