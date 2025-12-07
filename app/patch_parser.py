@@ -93,6 +93,45 @@ class PatchParser:
         return path.strip().replace("\\", "/")
 
     # --------------------------------------------------------------
+    # LEGACY PARSER (for patcher.py CLI compatibility)
+    # --------------------------------------------------------------
+
+    def parse_llm_response(self, text: str) -> List[str]:
+        """
+        Extract raw patch block texts from LLM response.
+
+        Returns list of raw block strings (for patcher.py compatibility).
+        Supports formats:
+            - #PATCH ... #ENDPATCH blocks
+            - #PATCH file=... (consecutive blocks)
+        """
+        blocks = []
+
+        # Try #PATCH ... #ENDPATCH format first
+        endpatch_pattern = re.compile(
+            r"#PATCH\s+(.*?)#ENDPATCH",
+            re.DOTALL | re.IGNORECASE
+        )
+        matches = endpatch_pattern.findall(text)
+        if matches:
+            return [m.strip() for m in matches if m.strip()]
+
+        # Fall back to #PATCH file=... format (blocks separated by next #PATCH)
+        header_matches = list(self.PATCH_HEADER.finditer(text))
+        if header_matches:
+            for idx, match in enumerate(header_matches):
+                start = match.start()
+                if idx + 1 < len(header_matches):
+                    end = header_matches[idx + 1].start()
+                else:
+                    end = len(text)
+                block = text[start:end].strip()
+                if block:
+                    blocks.append(block)
+
+        return blocks
+
+    # --------------------------------------------------------------
     # MAIN PARSER
     # --------------------------------------------------------------
 

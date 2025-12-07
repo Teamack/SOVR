@@ -124,7 +124,7 @@ class LLMCaller:
         )
 
         response = client.chat.completions.create(
-            model="gpt-5.1",
+            model="gpt-4o",  # Fixed: was invalid "gpt-5.1"
             messages=[
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},

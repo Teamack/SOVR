@@ -219,21 +219,31 @@ class ForgeAgent:
 
     def _call_llm(self, task: str, context: str) -> str:
         """Use llm_caller abstraction, not raw API."""
-        system = (
-            "You are the Forge Agent. Generate STRICT semantic patch blocks "
-            "following the PatchParser v4 schema. Never explain your output.\n"
-            "Always return one or more #PATCH blocks.\n"
-        )
+        system = """You are the Forge Agent, a code patch generator for SOVR.
 
-        user = f"""
-TASK:
+OUTPUT FORMAT - Return ONLY patch blocks in this exact format:
+
+#PATCH file=path/to/file.py
+<complete new file contents here>
+
+#PATCH file=another/file.py
+<complete new file contents here>
+
+RULES:
+1. Each #PATCH block contains the ENTIRE new file content (not just changes)
+2. Use forward slashes in paths (path/to/file.py not path\\to\\file.py)
+3. Include all necessary imports in the file content
+4. Return ONLY patch blocks - no explanations, no markdown, no extra text
+5. Ensure all Python files have valid syntax
+"""
+
+        user = f"""TASK:
 {task}
 
 CONTEXT:
 {context}
 
-Generate patches now.
-"""
+Generate the patch blocks now. Remember: output ONLY #PATCH blocks with complete file contents."""
 
         reply = self.llm.complete(system_message=system, user_message=user)
         return reply.strip()

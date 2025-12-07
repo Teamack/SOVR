@@ -293,8 +293,9 @@ class SOVRApplication:
         self.agent_cards: Dict[str, ttk.Frame] = {}  # Store agent card references
         self.is_auditing = False
         self.healing_session = None  # Store for applying fixes
+        self.core = None  # Defense-grade core (initialized after UI)
 
-        # Build UI
+        # Build UI first (creates log_text widget)
         self._build_ui()
 
         # Set up message handlers BEFORE starting any async operations
@@ -303,11 +304,14 @@ class SOVRApplication:
         # Start message processing
         self.message_bus.process_pending(self.root)
 
-        # Use current directory as default project
-        self._set_project(PROJECT_ROOT)
+        # Initialize defense-grade core (after UI so we can log)
+        self._init_core()
 
-        # Auto-audit on startup (after handlers are set up)
-        self.root.after(500, self._run_self_audit)
+        # Use current directory as default project (lightweight, no auto-audit)
+        self._set_project_fast(PROJECT_ROOT)
+
+        # NOTE: Auto-audit disabled for faster startup
+        # User can manually run audit from the Dashboard tab
 
     def _build_ui(self):
         """Build the main UI layout."""
@@ -1110,13 +1114,33 @@ class SOVRApplication:
         """Use current working directory as project."""
         self._set_project(PROJECT_ROOT)
 
+    def _init_core(self):
+        """Initialize the defense-grade SOVR core."""
+        try:
+            from app.core_bridge import get_core, log_event
+            self.core = get_core(str(PROJECT_ROOT), air_gapped=False)
+            log_event("APPLICATION_START", {
+                "version": "0.1.0",
+                "platform": sys.platform,
+            }, "INFO")
+            self._log("Defense-grade core initialized", "success")
+        except Exception as e:
+            self.core = None
+            self._log(f"Core initialization failed (fallback mode): {e}", "warning")
+
+    def _set_project_fast(self, path: Path):
+        """Set project without heavy initialization (fast startup)."""
+        self.project_root = path.resolve()
+        self.project_var.set(str(self.project_root))
+        self._log(f"Project set: {self.project_root}", "info")
+        # Agents initialized lazily when needed
+
     def _set_project(self, path: Path):
-        """Set the current project."""
+        """Set the current project with full initialization."""
         self.project_root = path.resolve()
         self.project_var.set(str(self.project_root))
         self._log(f"Project set: {self.project_root}", "info")
         self._initialize_agents()
-        self._run_self_audit()
 
     def _clear_task_placeholder(self, event):
         """Clear task input placeholder text."""
@@ -1284,11 +1308,15 @@ class SOVRApplication:
 
             cluster = self.mode_var.get() == "cluster"
 
+            # Show progress - coordinator will initialize agents
+            self.message_bus.publish("task", "progress", {"message": "Initializing agents..."})
+
             coord = DevAgentCoordinator(
                 project_root=str(self.project_root),
                 quiet=True,
             )
 
+            self.message_bus.publish("task", "progress", {"message": "Generating patches..."})
             result = coord.run_task(task, cluster=cluster)
 
             self.message_bus.publish("task", "complete", {

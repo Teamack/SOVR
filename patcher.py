@@ -57,7 +57,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from patch_parser import PatchParser  # Root-level integration, not app.*
+from app.patch_parser import PatchParser  # Fixed: was missing 'app.' prefix
 
 
 # ============================================================================
