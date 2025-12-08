@@ -61,11 +61,15 @@ class TestCore(unittest.TestCase):
     def tearDownClass(cls):
         """Cleanup test project"""
         if cls.test_dir.exists():
-            shutil.rmtree(cls.test_dir)
+            try:
+                shutil.rmtree(cls.test_dir)
+            except PermissionError:
+                # Windows may lock .git files - ignore cleanup errors
+                pass
     
     def test_codebase_indexer(self):
         """Test codebase indexing"""
-        from codebase_indexer import CodebaseIndexer
+        from app.codebase_indexer import CodebaseIndexer
         
         indexer = CodebaseIndexer(str(self.test_dir))
         indexer.index()
@@ -81,7 +85,7 @@ class TestCore(unittest.TestCase):
     def test_temporal_intelligence(self):
         """Test temporal intelligence"""
         try:
-            from temporal_intelligence import TemporalIntelligence
+            from app.temporal_inteligence import TemporalIntelligence
             
             temporal = TemporalIntelligence(str(self.test_dir))
             
@@ -99,7 +103,7 @@ class TestCore(unittest.TestCase):
     def test_oracle_analyzer(self):
         """Test Oracle analyzer"""
         try:
-            from oracle_analyzer import OracleAnalyzer
+            from app.oracle_analyzer import OracleAnalyzer
             
             oracle = OracleAnalyzer(str(self.test_dir))
             report = oracle.run_full_analysis()
@@ -117,8 +121,8 @@ class TestCore(unittest.TestCase):
     def test_expert_assistant(self):
         """Test Expert Assistant"""
         try:
-            from expert_assistant import ExpertAssistant
-            from project_memory import ProjectMemory
+            from app.expert_assistant import ExpertAssistant
+            from app.project_memory import ProjectMemory
             
             memory = ProjectMemory(str(self.test_dir))
             expert = ExpertAssistant(str(self.test_dir), memory, None)
@@ -139,7 +143,7 @@ class TestCore(unittest.TestCase):
     def test_impact_analyzer(self):
         """Test Impact Analyzer"""
         try:
-            from impact_analyzer import ImpactAnalyzer
+            from app.impact_analyzer import ImpactAnalyzer
             
             analyzer = ImpactAnalyzer(str(self.test_dir))
             
@@ -159,7 +163,7 @@ class TestCore(unittest.TestCase):
     def test_execution_simulator(self):
         """Test Execution Simulator"""
         try:
-            from execution_simulator import ExecutionSimulator
+            from app.execution_simulator import ExecutionSimulator
             
             simulator = ExecutionSimulator(str(self.test_dir))
             
@@ -175,7 +179,7 @@ class TestCore(unittest.TestCase):
     
     def test_project_memory(self):
         """Test Project Memory"""
-        from project_memory import ProjectMemory
+        from app.project_memory import ProjectMemory
         
         memory = ProjectMemory(str(self.test_dir))
         
@@ -240,7 +244,7 @@ def hello():
     
     def test_patch_parser(self):
         """Test patch parsing"""
-        from patch_parser import PatchParser
+        from app.patch_parser import PatchParser
         
         parser = PatchParser()
         

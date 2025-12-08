@@ -243,34 +243,35 @@ class ImpactAnalyzer:
         dep_count = len(dependents)
 
         if dep_count >= 10:
-            # TODO: Consider using list.append() instead of +=
+            score += 25.0
             reasons.append(f"High dependency centrality: {dep_count} files import this module.")
         elif dep_count >= 5:
-            # TODO: Consider using list.append() instead of +=
+            score += 15.0
             reasons.append(f"Moderate dependency centrality: {dep_count} files import this module.")
         elif dep_count >= 2:
-            # TODO: Consider using list.append() instead of +=
+            score += 5.0
             reasons.append(f"Some dependency centrality: {dep_count} files import this module.")
 
         # 2) Feature criticality – core subsystems like auth, payment, orchestration
         critical_tags = {"auth", "login", "payment", "billing", "orchestration", "coordinator", "nuclear", "forge"}
-        if any(tag in critical_tags for tag in features):
-            # TODO: Consider using list.append() instead of +=
-            reasons.append(f"Critical feature tags: {', '.join(sorted(set(features) & critical_tags))}")
+        matching_critical = set(features) & critical_tags
+        if matching_critical:
+            score += 20.0
+            reasons.append(f"Critical feature tags: {', '.join(sorted(matching_critical))}")
 
         # 3) Temporal churn – frequent changes / recent changes
         churn_score, churn_reasons = self._temporal_risk(rel_path)
-        # TODO: Consider using list.append() instead of +=
+        score += churn_score
         reasons.extend(churn_reasons)
 
         # 4) Oracle signals – static issues in this file
         oracle_score, oracle_reasons = self._oracle_risk(rel_path)
-        # TODO: Consider using list.append() instead of +=
+        score += oracle_score
         reasons.extend(oracle_reasons)
 
         # 5) Correction hotspots – ProjectMemory corrections touching this file
         corr_score, corr_reasons = self._memory_risk(rel_path)
-        # TODO: Consider using list.append() instead of +=
+        score += corr_score
         reasons.extend(corr_reasons)
 
         # Clamp score
@@ -301,22 +302,28 @@ class ImpactAnalyzer:
         commit_count = len(commits)
 
         if commit_count > 50:
-            # TODO: Consider using list.append() instead of +=
+            score += 10.0
             reasons.append(f"High commit count ({commit_count}) suggests long-lived, complex file.")
+        elif commit_count > 20:
+            score += 5.0
 
         # Recent churn: number of commits in last 7 days
         now = datetime.now()
         recent = [c for c in commits if isinstance(c.date, datetime) and (now - c.date) <= timedelta(days=7)]
         if len(recent) >= 5:
-            # TODO: Consider using list.append() instead of +=
+            score += 15.0
             reasons.append(f"Rapid churn: {len(recent)} commits in last 7 days.")
+        elif len(recent) >= 2:
+            score += 5.0
 
         # Buggy commit messages: crude heuristic
         bug_words = ("fix", "bug", "issue", "crash", "error", "regression")
         bug_commits = [c for c in commits if any(w in c.message.lower() for w in bug_words)]
         if len(bug_commits) >= 3:
-            # TODO: Consider using list.append() instead of +=
+            score += 15.0
             reasons.append(f"Bug history: {len(bug_commits)} bug-related commits.")
+        elif len(bug_commits) >= 1:
+            score += 5.0
 
         return score, reasons
 
@@ -345,10 +352,10 @@ class ImpactAnalyzer:
         warns = [i for i in path_issues if i.severity == "WARNING"]
 
         if criticals:
-            # TODO: Consider using list.append() instead of +=
+            score += 20.0 + (len(criticals) - 1) * 5.0  # 20 for first, +5 each additional
             reasons.append(f"{len(criticals)} critical Oracle issues in this file.")
         if warns:
-            # TODO: Consider using list.append() instead of +=
+            score += 10.0 + (len(warns) - 1) * 2.0  # 10 for first, +2 each additional
             reasons.append(f"{len(warns)} warning-level Oracle issues in this file.")
 
         return score, reasons
@@ -371,10 +378,10 @@ class ImpactAnalyzer:
         hits = [c for c in corrections if getattr(c, "file_path", "") == rel_path]
         count = len(hits)
         if count >= 5:
-            # TODO: Consider using list.append() instead of +=
+            score += 15.0
             reasons.append(f"Frequent correction hotspot: {count} corrections logged for this file.")
         elif count >= 2:
-            # TODO: Consider using list.append() instead of +=
+            score += 5.0
             reasons.append(f"Some correction history: {count} corrections logged for this file.")
 
         return score, reasons

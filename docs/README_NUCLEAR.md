@@ -42,6 +42,13 @@ SOVR (Self-Optimizing Versioning Repository) is now armed with **nuclear feature
 - Catches breaking changes at proposal time
 - Zero-risk deployments
 
+### 6. **Memory System v3** 🧠
+- **Semantic search** - TF-IDF based similarity across past events
+- **Episode persistence** - Fast startup with indexed episode loading
+- **Adaptive decay** - Per-file temporal decay tuning
+- **Indexed queries** - O(1) lookup by file path or error class
+- CLI commands: `semantic-stats`, `decay --learn`
+
 ---
 
 ## 📦 Installation
@@ -250,8 +257,9 @@ User Request
      ↓
 ┌────────────────────────────────────┐
 │   Context Builder                  │  ← Assembles prompt
-│   + Project Memory                 │
+│   + Project Memory (v3)            │
 │   + Oracle Insights                │
+│   + Semantic Search                │
 └────────────────────────────────────┘
      ↓
 ┌────────────────────────────────────┐
@@ -368,6 +376,7 @@ MIT License - See LICENSE file
 - [x] Expert assistant
 - [x] Impact analyzer
 - [x] Execution simulator
+- [x] Memory System v3 (semantic search, episode persistence, adaptive decay)
 
 ### Q2 2025
 - [ ] VS Code extension

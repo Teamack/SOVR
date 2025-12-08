@@ -58,34 +58,45 @@ ExecutionSimulator (app/execution_simulator.py)
    - Hash-chained JSONL event history under `.devforge/events/`
    - Tracks patterns, decisions, corrections, and outcomes
    - PII-scrubbing and path-safety built-in
+   - **Semantic search** via TF-IDF indexer for related past events
+   - **Episode persistence** with fast-load index for startup optimization
+   - **Indexed queries** for file_path and error_class lookups
+   - **Adaptive temporal decay** with per-file learning
 
 6. **MemoryGrid** (`app/memory/memory_grid.py`):
    - Unified memory surface combining ProjectMemory with hotspot tracking
    - Provides agent context including risk scores, decisions, and preferences
+   - Integrates semantic search results into agent context
+
+7. **SemanticIndexer** (`app/memory/semantic_indexer.py`):
+   - TF-IDF based semantic search (no external dependencies)
+   - Code-aware tokenization (splits underscore identifiers)
+   - Persistent index with atomic writes
+   - Interface: `index_code()`, `search()`, `save()`, `load()`
 
 ### Nuclear Features (Advanced)
 
-7. **TemporalIntelligence** (`app/temporal_inteligence.py`):
+8. **TemporalIntelligence** (`app/temporal_inteligence.py`):
    - Git history timeline analysis
    - Predicts bugs based on historical patterns
    - Understands why/when/who for every line of code
 
-8. **OracleAnalyzer** (`app/oracle_analyzer.py`):
+9. **OracleAnalyzer** (`app/oracle_analyzer.py`):
    - Proactive background analysis
    - Health scoring (0-100)
    - Auto-detects security issues, performance bottlenecks, code smells
 
-9. **ImpactAnalyzer** (`app/impact_analyzer.py`):
-   - Maps code changes to business outcomes
-   - Calculates revenue risk and user impact
-   - Generates deployment strategies
+10. **ImpactAnalyzer** (`app/impact_analyzer.py`):
+    - Maps code changes to business outcomes
+    - Calculates file risk scores based on dependencies, temporal churn, and oracle issues
+    - Generates deployment strategies
 
-10. **ExpertAssistant** (`app/expert_assistant.py`):
+11. **ExpertAssistant** (`app/expert_assistant.py`):
     - Zero-context onboarding guide generation
     - Architectural context extraction
     - Common pitfalls database
 
-11. **DebateOrchestrator** (`debate_orchestrator.py`):
+12. **DebateOrchestrator** (`debate_orchestrator.py`):
     - Multi-agent debate system with personas
     - Personas include: Architect, Safety Officer, Performance Engineer, Minimalist, Innovator
     - Structured rounds of proposals and critiques
@@ -155,11 +166,28 @@ Interact with project memory:
 python app/memory_cli.py
 ```
 
+**CLI Commands:**
+```bash
+# View semantic index statistics
+python app/memory_cli.py semantic-stats
+
+# Learn optimal decay for a file based on episode patterns
+python app/memory_cli.py decay --file app/forge_agent.py --learn
+
+# Manually set decay half-life (minutes)
+python app/memory_cli.py decay --file app/forge_agent.py --set 30
+
+# Show current decay settings
+python app/memory_cli.py decay --file app/forge_agent.py
+```
+
 View memory state in `.devforge/`:
 - `memory.json` - Patterns, decisions, corrections
 - `decisions.json` - Architectural decisions
 - `corrections.json` - Common mistakes and fixes
 - `events/YYYY-MM.jsonl` - Hash-chained event log
+- `episodes/episodes_index.json` - Fast-load episode index
+- `semantic_cache/semantic_index.json` - TF-IDF search index
 
 ## Environment Configuration
 
@@ -220,6 +248,7 @@ SOVR/
 │   ├── expert_assistant.py      # Onboarding guide generation
 │   ├── memory/
 │   │   ├── memory_grid.py       # Unified memory surface
+│   │   ├── semantic_indexer.py  # TF-IDF semantic search
 │   │   └── __init__.py
 │   └── debate_personas/         # Multi-agent debate system
 │       ├── base_persona.py
@@ -238,6 +267,8 @@ SOVR/
 │   ├── decisions.json
 │   ├── corrections.json
 │   ├── events/                  # Event logs by month
+│   ├── episodes/                # Episode persistence index
+│   ├── semantic_cache/          # TF-IDF search index
 │   └── oracle_cache/            # Oracle analysis cache
 └── docs/                        # Documentation
     ├── README_NUCLEAR.md

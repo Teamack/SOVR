@@ -47,6 +47,11 @@ EVENT_REQUIRED_FIELDS: Dict[str, List[str]] = {
     "simulation_result": ["status", "error_summary"],
     "oracle_issue": ["title", "severity"],
     "impact_assessment": ["files", "summary"],
+    # New event kinds for memory system upgrade
+    "semantic_index_update": ["indexed_count"],
+    "episode_closed": ["episode_id", "success"],
+    "memory_query": ["query_type", "results_count"],
+    "decay_adjustment": ["file_path", "old_decay", "new_decay"],
 }
 
 # Fields that might contain PII and should be scrubbed best-effort.
@@ -239,6 +244,7 @@ class ProjectMemory:
         # Optional indices for temporal summaries
         self.episodes_dir = self.memory_dir / "episodes"
         self.episodes_dir.mkdir(exist_ok=True)
+        self.episodes_index_file = self.episodes_dir / "episodes_index.json"
 
         # Legacy caches
         self.patterns: Dict[str, CodePattern] = {}
@@ -254,8 +260,24 @@ class ProjectMemory:
         self._episodes_by_corr: Dict[str, EpisodeSummary] = {}  # by correlation_id
         self._episodes_by_id: Dict[str, EpisodeSummary] = {}    # by episode_id
 
-        # Optional semantic layer
-        self.semantic_indexer = semantic_indexer
+        # Query indexes for fast lookups
+        self._file_event_index: Dict[str, List[str]] = {}      # file_path -> [event_ids]
+        self._error_class_index: Dict[str, List[str]] = {}     # error_class -> [event_ids]
+
+        # Temporal decay configuration
+        self.default_decay_minutes: float = 60.0
+        self._file_decay_overrides: Dict[str, float] = {}      # file_path -> custom decay
+
+        # Semantic layer - auto-create if not provided
+        if semantic_indexer is not None:
+            self.semantic_indexer = semantic_indexer
+        else:
+            try:
+                from app.memory.semantic_indexer import SemanticIndexer
+                semantic_cache = self.memory_dir / "semantic_cache"
+                self.semantic_indexer = SemanticIndexer(semantic_cache)
+            except ImportError:
+                self.semantic_indexer = None
 
         # Hardening knobs
         self.strict_schema = strict_schema
@@ -488,9 +510,15 @@ class ProjectMemory:
         finally:
             self._release_lock(lock_path)
 
-        # Update in-memory aggregates + temporal summaries
+        # Update in-memory aggregates + temporal summaries + query indexes
         self._ingest_event_into_grid(event)
         self._ingest_event_into_temporal_layer(event)
+        self._update_query_indexes(event)
+
+        # Persist episode index on success events (fast startup optimization)
+        kind = event.get("kind", "")
+        if kind == "patch_success":
+            self._persist_episodes()
 
         # Optional semantic indexing
         if self.semantic_indexer is not None:
@@ -602,11 +630,22 @@ class ProjectMemory:
 
     def _bootstrap_from_existing_events(self) -> None:
         """
-        Scan existing event logs on disk and rebuild grid + temporal aggregates.
+        Load from episode index if valid, else rebuild from event logs.
+        Also rebuilds query indexes.
         """
+        # Try fast path: load episodes from persisted index
+        episodes_loaded = self._load_episodes_from_index()
+
+        # Always rebuild grid and query indexes from events
         for event in self.load_events(reverse=False):  # oldest → newest
             self._ingest_event_into_grid(event)
-            self._ingest_event_into_temporal_layer(event)
+            self._update_query_indexes(event)
+            if not episodes_loaded:
+                self._ingest_event_into_temporal_layer(event)
+
+        # Persist episodes for next startup if we rebuilt them
+        if not episodes_loaded and self._episodes_by_id:
+            self._persist_episodes()
 
     def _ingest_event_into_grid(self, event: Dict[str, Any]) -> None:
         """Update FailurePattern / PatchOutcome caches from a single event."""
@@ -679,6 +718,27 @@ class ProjectMemory:
                     attempts=1,
                     agent=agent or "unknown",
                 )
+
+    def _update_query_indexes(self, event: Dict[str, Any]) -> None:
+        """Update file and error class indexes from a single event."""
+        eid = str(event.get("id", ""))
+        if not eid:
+            return
+
+        # Update file index
+        files = self._sanitize_files_field(event.get("files") or [])
+        for file_path in files:
+            if file_path not in self._file_event_index:
+                self._file_event_index[file_path] = []
+            self._file_event_index[file_path].append(eid)
+
+        # Update error class index
+        error_summary = str(event.get("error_summary", "")).strip()
+        if error_summary:
+            error_class, _ = self._parse_error_signature(error_summary)
+            if error_class not in self._error_class_index:
+                self._error_class_index[error_class] = []
+            self._error_class_index[error_class].append(eid)
 
     @staticmethod
     def _fingerprint_error(error_summary: str, file_path: str) -> str:
@@ -826,11 +886,20 @@ class ProjectMemory:
         self,
         ts_iso: str,
         now: Optional[datetime] = None,
-        half_life_minutes: float = 60.0,
+        half_life_minutes: Optional[float] = None,
+        file_path: Optional[str] = None,
     ) -> float:
         """
         Exponential recency decay weight in [0,1].
+        Uses file-specific decay if available.
         """
+        # Determine half-life: file-specific override > explicit > default
+        if half_life_minutes is None:
+            if file_path and file_path in self._file_decay_overrides:
+                half_life_minutes = self._file_decay_overrides[file_path]
+            else:
+                half_life_minutes = self.default_decay_minutes
+
         try:
             ts = datetime.fromisoformat(ts_iso.replace("Z", "+00:00"))
         except Exception:
@@ -844,6 +913,60 @@ class ProjectMemory:
             return 1.0
         # w = 0.5 ^ (age / half_life)
         return 0.5 ** (age_minutes / half_life_minutes)
+
+    def learn_optimal_decay(self, file_path: str) -> float:
+        """
+        Learn optimal decay based on historical success patterns for a file.
+
+        Files with rapid successful changes should have shorter decay.
+        Files with slow, careful changes should have longer decay.
+
+        Returns the learned decay in minutes.
+        """
+        file_path = self._sanitize_file_path(file_path)
+
+        # Get episodes for this file
+        episodes = self.get_episodes(limit=100, file_path=file_path)
+        if len(episodes) < 5:
+            return self.default_decay_minutes  # Not enough data
+
+        # Analyze success patterns
+        successful = [e for e in episodes if e.success]
+        if not successful:
+            return self.default_decay_minutes * 1.5  # More cautious for risky files
+
+        # Calculate average time between successful changes
+        deltas: List[float] = []
+        for i in range(len(successful) - 1):
+            try:
+                t1 = datetime.fromisoformat(successful[i].end_ts.replace("Z", "+00:00"))
+                t2 = datetime.fromisoformat(successful[i + 1].start_ts.replace("Z", "+00:00"))
+                delta = abs((t1 - t2).total_seconds() / 60)
+                deltas.append(delta)
+            except Exception:
+                continue
+
+        if not deltas:
+            return self.default_decay_minutes
+
+        avg_delta = sum(deltas) / len(deltas)
+
+        # Clamp between 15 minutes and 480 minutes (8 hours)
+        optimal = max(15.0, min(480.0, avg_delta / 2))
+
+        # Store override
+        old_decay = self._file_decay_overrides.get(file_path, self.default_decay_minutes)
+        self._file_decay_overrides[file_path] = optimal
+
+        # Log the adjustment
+        self.record_event({
+            "kind": "decay_adjustment",
+            "file_path": file_path,
+            "old_decay": old_decay,
+            "new_decay": optimal,
+        })
+
+        return optimal
 
     def get_temporal_context_for_file(
         self,
@@ -867,6 +990,56 @@ class ProjectMemory:
 
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:max_episodes]
+
+    # --------------- EPISODE PERSISTENCE ---------------
+
+    def _get_last_known_event_hash(self) -> str:
+        """Get the most recent event hash across all log files."""
+        files = sorted(self.events_dir.glob("*.jsonl"), reverse=True)
+        for f in files:
+            h = self._get_last_hash_for_file(f)
+            if h:
+                return h
+        return ""
+
+    def _persist_episodes(self) -> None:
+        """Persist episode index to disk for fast startup."""
+        try:
+            data = {
+                "version": 1,
+                "last_event_hash": self._get_last_known_event_hash(),
+                "episodes": [asdict(e) for e in self._episodes_by_id.values()]
+            }
+            # Atomic write: write to temp file, then rename
+            tmp_file = self.episodes_index_file.with_suffix(".tmp")
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            tmp_file.replace(self.episodes_index_file)
+        except OSError:
+            pass
+
+    def _load_episodes_from_index(self) -> bool:
+        """Load episodes from persisted index. Returns True if valid and loaded."""
+        if not self.episodes_index_file.exists():
+            return False
+        try:
+            with open(self.episodes_index_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            # Verify index is up-to-date
+            stored_hash = data.get("last_event_hash", "")
+            current_hash = self._get_last_known_event_hash()
+            if stored_hash != current_hash:
+                return False  # Index is stale, need full rebuild
+
+            # Restore episodes
+            for ep_data in data.get("episodes", []):
+                episode = EpisodeSummary(**ep_data)
+                self._episodes_by_id[episode.episode_id] = episode
+                self._episodes_by_corr[episode.correlation_id] = episode
+            return True
+        except (OSError, json.JSONDecodeError, TypeError):
+            return False
 
     # ============================================================
     # PUBLIC GRID QUERIES (FOR DEV_NUCLEAR / PATCHER / ORACLE)
@@ -946,12 +1119,45 @@ class ProjectMemory:
         kind: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Return recent events touching a particular file."""
+        """Return recent events touching a particular file (uses index if available)."""
         file_path = self._sanitize_file_path(file_path)
+
+        # Try indexed lookup if we have an index for this file
+        if file_path in self._file_event_index:
+            event_ids = set(self._file_event_index[file_path])
+            results: List[Dict[str, Any]] = []
+            for event in self.load_events(kind=kind, limit=None, reverse=True):
+                eid = str(event.get("id", ""))
+                if eid in event_ids:
+                    results.append(event)
+                    if len(results) >= limit:
+                        break
+            return results
+
+        # Fallback to full scan
         results: List[Dict[str, Any]] = []
         for event in self.load_events(kind=kind, limit=None, reverse=True):
             files = self._sanitize_files_field(event.get("files") or [])
             if file_path in files:
+                results.append(event)
+                if len(results) >= limit:
+                    break
+        return results
+
+    def get_events_by_error_class(
+        self,
+        error_class: str,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Return events matching an error class (uses index if available)."""
+        if error_class not in self._error_class_index:
+            return []
+
+        event_ids = set(self._error_class_index[error_class])
+        results: List[Dict[str, Any]] = []
+        for event in self.load_events(limit=None, reverse=True):
+            eid = str(event.get("id", ""))
+            if eid in event_ids:
                 results.append(event)
                 if len(results) >= limit:
                     break
@@ -1370,11 +1576,39 @@ class ProjectMemory:
 
     @staticmethod
     def _text_similarity(a: str, b: str) -> float:
-        """Very light token overlap similarity for fallback matching."""
-        a_words = {w for w in a.lower().split() if w}
-        b_words = {w for w in b.lower().split() if w}
+        """
+        Enhanced similarity using Jaccard + character n-grams for fuzzy matching.
+        """
+        if not a or not b:
+            return 0.0
+
+        a_lower = a.lower()
+        b_lower = b.lower()
+
+        # Word-level Jaccard
+        a_words = {w for w in a_lower.split() if w}
+        b_words = {w for w in b_lower.split() if w}
+
         if not a_words or not b_words:
             return 0.0
-        inter = a_words & b_words
-        union = a_words | b_words
-        return len(inter) / len(union)
+
+        word_inter = a_words & b_words
+        word_union = a_words | b_words
+        jaccard = len(word_inter) / len(word_union)
+
+        # Character 3-gram similarity for fuzzy matching
+        def ngrams(text: str, n: int = 3) -> set:
+            return {text[i:i + n] for i in range(len(text) - n + 1)}
+
+        a_ngrams = ngrams(a_lower)
+        b_ngrams = ngrams(b_lower)
+
+        if a_ngrams and b_ngrams:
+            ngram_inter = a_ngrams & b_ngrams
+            ngram_union = a_ngrams | b_ngrams
+            ngram_sim = len(ngram_inter) / len(ngram_union)
+        else:
+            ngram_sim = 0.0
+
+        # Weighted combination: 60% word Jaccard, 40% n-gram
+        return 0.6 * jaccard + 0.4 * ngram_sim

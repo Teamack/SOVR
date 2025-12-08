@@ -414,6 +414,15 @@ class MemoryGrid:
             except Exception:
                 pass
 
+        # Semantic context
+        if self.memory and hasattr(self.memory, 'search_events_semantic'):
+            try:
+                similar = self.memory.search_events_semantic(task, top_k=3)
+                if similar:
+                    notes.append(f"Memory: {len(similar)} semantically related past events found.")
+            except Exception:
+                pass
+
         return AgentContext(
             project_root=str(self.root),
             task=task,

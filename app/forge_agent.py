@@ -26,10 +26,13 @@ Responsibilities:
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
+
+_logger = logging.getLogger(__name__)
 
 from app.LLM_caller import LLMSession
 from app.execution_simulator import ExecutionSimulator
@@ -88,8 +91,10 @@ class ForgeAgent:
             try:
                 from app.temporal_inteligence import TemporalIntelligence
                 self.temporal = TemporalIntelligence(self.root)
-            except Exception:
+            except Exception as e:
                 self.temporal = None
+                if not self.quiet:
+                    _logger.debug(f"TemporalIntelligence init failed: {e}")
 
         if shared_oracle:
             self.oracle = shared_oracle
@@ -97,8 +102,10 @@ class ForgeAgent:
             try:
                 from app.oracle_analyzer import OracleAnalyzer
                 self.oracle = OracleAnalyzer(self.root)
-            except Exception:
+            except Exception as e:
                 self.oracle = None
+                if not self.quiet:
+                    _logger.debug(f"OracleAnalyzer init failed: {e}")
 
         # Impact Analyzer (use shared if provided)
         if shared_impact:
@@ -107,8 +114,10 @@ class ForgeAgent:
             try:
                 from app.impact_analyzer import ImpactAnalyzer
                 self.impact = ImpactAnalyzer(self.root, self.indexer)
-            except Exception:
+            except Exception as e:
                 self.impact = None
+                if not self.quiet:
+                    _logger.debug(f"ImpactAnalyzer init failed: {e}")
 
         # Execution Simulator
         self.simulator = ExecutionSimulator(
@@ -200,16 +209,18 @@ class ForgeAgent:
         try:
             cb = self.context_builder
             context.append(cb.build_from_task(task))
-        except Exception:
-            pass
+        except Exception as e:
+            if not self.quiet:
+                _logger.debug(f"Context builder failed: {e}")
 
         # Temporal Intelligence
         if self.temporal:
             try:
                 ti = self.temporal.get_context_for_task(task)
                 context.append("\nTEMPORAL CONTEXT:\n" + ti)
-            except Exception:
-                pass
+            except Exception as e:
+                if not self.quiet:
+                    _logger.debug(f"Temporal context failed: {e}")
 
         # Oracle
         if self.oracle:
@@ -219,26 +230,49 @@ class ForgeAgent:
                     f"\nORACLE SCORE: {rep.score}\n"
                     f"CRITICALS: {sum(i.severity=='CRITICAL' for i in rep.issues)}"
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                if not self.quiet:
+                    _logger.debug(f"Oracle analysis failed: {e}")
 
         # Project Memory
         try:
             decisions = self.memory.latest_decisions()
             if decisions:
                 context.append("\nRECENT DECISIONS:\n" + "\n".join(decisions))
-        except Exception:
-            pass
+        except Exception as e:
+            if not self.quiet:
+                _logger.debug(f"Memory decisions failed: {e}")
 
         # Impact Analyzer
         if self.impact:
             try:
                 risk = self.impact.calculate_total_risk()
                 context.append(f"\nIMPACT RISK: {risk}")
-            except Exception:
-                pass
+            except Exception as e:
+                if not self.quiet:
+                    _logger.debug(f"Impact analysis failed: {e}")
 
-        return "\n".join(context[-6:])  # keep last 6 chunks (safety)
+        # Semantic Memory Search
+        try:
+            if hasattr(self.memory, 'search_events_semantic'):
+                similar_events = self.memory.search_events_semantic(task, top_k=3)
+                if similar_events:
+                    semantic_lines = ["\nRELATED PAST EVENTS:"]
+                    for event in similar_events:
+                        status = event.get("status", "")
+                        kind = event.get("kind", "")
+                        files = event.get("files", [])
+                        summary = event.get("error_summary", "")[:100]
+                        file_list = ", ".join(files[:2]) if files else "no files"
+                        semantic_lines.append(f"  - [{kind}] {status}: {file_list}")
+                        if summary:
+                            semantic_lines.append(f"    {summary}")
+                    context.append("\n".join(semantic_lines))
+        except Exception as e:
+            if not self.quiet:
+                _logger.debug(f"Semantic search failed: {e}")
+
+        return "\n".join(context[-7:])  # keep last 7 chunks (safety, +1 for semantic)
 
     # ==========================================================================
     # LLM CALL
@@ -288,7 +322,9 @@ Generate the patch blocks now. Remember: output ONLY #PATCH blocks with complete
                 dest = self.root / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(new_content, encoding="utf-8", errors="ignore")
-            except Exception:
+            except Exception as e:
+                if not self.quiet:
+                    _logger.warning(f"Patch apply failed for {rel_path}: {e}")
                 return False
         return True
 
@@ -304,8 +340,9 @@ Generate the patch blocks now. Remember: output ONLY #PATCH blocks with complete
                 oracle=simulation.oracle_impact,
                 temporal=simulation.temporal_score,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            if not self.quiet:
+                _logger.warning(f"Failed to log patch success: {e}")
 
     def _record_failure(self, task, patch_set, simulation):
         try:
@@ -316,8 +353,9 @@ Generate the patch blocks now. Remember: output ONLY #PATCH blocks with complete
                 warnings=simulation.warnings,
                 output=simulation.test_output,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            if not self.quiet:
+                _logger.warning(f"Failed to log patch failure: {e}")
 
 
 # ==========================================================================

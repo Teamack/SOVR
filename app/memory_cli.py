@@ -819,6 +819,60 @@ def cmd_context(args: argparse.Namespace) -> None:
         print()
 
 
+def cmd_semantic_stats(args: argparse.Namespace) -> None:
+    """Show semantic index statistics."""
+    memory = _get_memory(args)
+    p = Printer(args)
+
+    p.h1("Semantic Index Statistics")
+
+    if not memory.semantic_indexer:
+        print("  (no semantic indexer attached)")
+        return
+
+    indexer = memory.semantic_indexer
+    if hasattr(indexer, 'get_stats'):
+        stats = indexer.get_stats()
+        p.kv("Documents indexed", stats.get("documents", 0))
+        p.kv("Vocabulary size", stats.get("vocabulary_size", 0))
+        p.kv("Total indexed", stats.get("total_indexed", 0))
+    else:
+        doc_count = len(getattr(indexer, 'documents', {}))
+        vocab_size = len(getattr(indexer, '_doc_freq', {}))
+        p.kv("Documents indexed", doc_count)
+        p.kv("Vocabulary size", vocab_size)
+
+
+def cmd_decay(args: argparse.Namespace) -> None:
+    """Show/set file decay settings."""
+    memory = _get_memory(args)
+    p = Printer(args)
+
+    file_path = args.file
+    learn = getattr(args, 'learn', False)
+    set_value = getattr(args, 'set', None)
+
+    if learn and file_path:
+        optimal = memory.learn_optimal_decay(file_path)
+        print(f"Learned optimal decay for {file_path}: {optimal:.1f} minutes")
+        return
+
+    if set_value is not None and file_path:
+        memory._file_decay_overrides[file_path] = set_value
+        print(f"Set decay for {file_path}: {set_value:.1f} minutes")
+        return
+
+    p.h1("Temporal Decay Settings")
+    p.kv("Default decay", f"{memory.default_decay_minutes:.1f} minutes")
+
+    if memory._file_decay_overrides:
+        p.h2("File-specific overrides")
+        for path, decay in memory._file_decay_overrides.items():
+            print(f"  {path}: {decay:.1f} minutes")
+    else:
+        print("  (no file-specific overrides)")
+
+
 # ================================================================
 # ARGPARSE WIRES
 # ================================================================
@@ -962,6 +1016,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("-p", "--patch-id", type=str, help="Patch-centric context")
     p_ctx.add_argument("-e", "--episode-id", type=str, help="Episode-centric context")
     p_ctx.set_defaults(func=cmd_context)
+
+    # semantic-stats
+    p_sem = sub.add_parser("semantic-stats", help="Show semantic index statistics")
+    p_sem.set_defaults(func=cmd_semantic_stats)
+
+    # decay
+    p_decay = sub.add_parser("decay", help="Show/set file decay settings")
+    p_decay.add_argument("-f", "--file", type=str, help="File path to query/set")
+    p_decay.add_argument("--learn", action="store_true", help="Learn optimal decay for file")
+    p_decay.add_argument("--set", type=float, help="Set decay minutes for file")
+    p_decay.set_defaults(func=cmd_decay)
 
     return parser
 
