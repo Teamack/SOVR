@@ -87,12 +87,27 @@ class OracleAnalyzer:
         self.issues: List[Issue] = []
         self.metrics: Dict[str, float] = {}
 
+        # In-memory cache for repeated calls within same session
+        self._cached_report: Optional[HealthReport] = None
+        self._cache_timestamp: Optional[datetime] = None
+        self._cache_ttl_seconds: int = 60  # Cache valid for 60 seconds
+
     # ==================================================================
     # PUBLIC ENTRY
     # ==================================================================
 
-    def run_full_analysis(self) -> HealthReport:
-        """Run all analyzers and generate the health report."""
+    def run_full_analysis(self, force: bool = False) -> HealthReport:
+        """Run all analyzers and generate the health report.
+
+        Args:
+            force: If True, bypass cache and recompute.
+        """
+        # Check in-memory cache first
+        if not force and self._cached_report and self._cache_timestamp:
+            elapsed = (datetime.now() - self._cache_timestamp).total_seconds()
+            if elapsed < self._cache_ttl_seconds:
+                return self._cached_report
+
         self.issues = []
 
         # RUN ALL MODULES — errors must not halt the whole oracle
@@ -124,7 +139,17 @@ class OracleAnalyzer:
         )
 
         self._save_report(report)
+
+        # Update in-memory cache
+        self._cached_report = report
+        self._cache_timestamp = datetime.now()
+
         return report
+
+    def invalidate_cache(self) -> None:
+        """Clear the in-memory cache to force fresh analysis."""
+        self._cached_report = None
+        self._cache_timestamp = None
 
     # ==================================================================
     # SAFE RUNNER
@@ -222,7 +247,18 @@ class OracleAnalyzer:
             r"OpenAI\(",             # API client initialization
             r"Mistral\(",            # API client initialization
             r"LLMCaller\(",          # Our LLM wrapper
+            r"SecureSandbox",        # Intentional sandbox execution
+            r"_op_sandbox_exec",     # SOVR sandbox operation method
+            r"sandbox\.execute",     # Sandbox execute call
         ]
+
+        # Files that are allowed to have "unsafe" patterns (test fixtures)
+        safe_file_patterns = [
+            r"tests[/\\]",           # Test directories
+            r"test_.*\.py$",         # Test files
+            r".*_test\.py$",         # Alternative test file naming
+        ]
+        safe_file_compiled = [re.compile(p) for p in safe_file_patterns]
         safe_compiled = [re.compile(p) for p in safe_patterns]
 
         for py_file in self._safe_scan():
@@ -234,6 +270,9 @@ class OracleAnalyzer:
             rel = str(py_file.relative_to(self.root))
             lines = txt.split("\n")
 
+            # Check if this is a safe file (test file)
+            is_safe_file = any(p.search(rel) for p in safe_file_compiled)
+
             for regex, title, severity in patterns:
                 try:
                     compiled = re.compile(regex)
@@ -243,6 +282,10 @@ class OracleAnalyzer:
                 for lineno, line in enumerate(lines, 1):
                     try:
                         if compiled.search(line):
+                            # Skip if this is a test file (allow test fixtures)
+                            if is_safe_file:
+                                continue
+
                             # Check if this is a false positive
                             is_safe = False
                             for safe in safe_compiled:

@@ -89,6 +89,21 @@ class DevAgentCoordinator:
         self.forge = ForgeAgent(project_root=str(self.root), project_memory=self.grid.memory, quiet=quiet)
 
     # ==================================================================
+    # HEALTH CHECK
+    # ==================================================================
+
+    def health_check(self) -> Dict[str, bool]:
+        """Check all component health for diagnostics."""
+        return {
+            "memory_grid": self.grid is not None,
+            "oracle": self.grid.oracle is not None if self.grid else False,
+            "temporal": self.grid.temporal is not None if self.grid else False,
+            "indexer": self.grid.indexer is not None if self.grid else False,
+            "impact": self.grid.impact is not None if self.grid else False,
+            "forge": self.forge is not None,
+        }
+
+    # ==================================================================
     # PUBLIC ENTRYPOINT
     # ==================================================================
 
@@ -137,10 +152,10 @@ class DevAgentCoordinator:
         patch_files: Dict[str, str] = forge_result.get("patches", {}) if isinstance(forge_result, dict) else {}
         success = bool(forge_result.get("success")) if isinstance(forge_result, dict) else False
 
-        # If ForgeAgent does not expose patches explicitly (current v4 returns
-        # only success + metrics), we still log outcome at the grid level.
+        # Warn if patches are empty but operation was marked successful
         if not patch_files and success:
-            # We don't know the exact files; treat as unknown but successful.
+            if not self.quiet:
+                print("[WARN] Task succeeded but no patches were returned - check ForgeAgent")
             patch_files = {}
 
         # Log to grid / memory (best-effort)

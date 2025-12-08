@@ -210,6 +210,63 @@ class TemporalIntelligence:
 
         return commits
 
+    def get_files_churn_batch(self, file_paths: List[str]) -> Dict[str, int]:
+        """
+        Get commit counts for multiple files efficiently in a single git call.
+
+        This is much faster than calling get_file_history() for each file
+        when you only need churn/commit counts.
+
+        Returns:
+            Dict mapping file_path -> commit_count
+        """
+        if not self.git_available or not file_paths:
+            return {f: 0 for f in file_paths}
+
+        result: Dict[str, int] = {f: 0 for f in file_paths}
+
+        try:
+            # Use git log with --name-only to get all commits touching any of these files
+            # This is a single git call instead of N calls
+            log = self._run_git(
+                "log",
+                "--pretty=format:%H",
+                "--name-only",
+                "--",
+                *file_paths,
+            )
+
+            if not log:
+                return result
+
+            # Parse output - format is commit hash followed by changed files
+            current_files: List[str] = []
+            for line in log.split("\n"):
+                line = line.strip()
+                if not line:
+                    continue
+
+                # Check if this is a commit hash (40 chars hex)
+                if len(line) == 40 and all(c in "0123456789abcdef" for c in line):
+                    # Process previous commit's files
+                    for f in current_files:
+                        if f in result:
+                            result[f] += 1
+                    current_files = []
+                else:
+                    # This is a file path
+                    current_files.append(line)
+
+            # Don't forget the last commit's files
+            for f in current_files:
+                if f in result:
+                    result[f] += 1
+
+        except (RuntimeError, Exception):
+            pass
+
+        return result
+
     # ================================================================
     # LINE EXPLANATION
     # ================================================================

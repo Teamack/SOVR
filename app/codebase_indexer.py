@@ -61,11 +61,128 @@ class CodebaseIndexer:
         self.total_lines = 0
         self.index_time: Optional[float] = None
 
+        # Cache configuration
+        self.cache_dir = self.root / ".devforge"
+        self.cache_file = self.cache_dir / "indexer_cache.json"
+        self._file_mtimes: Dict[str, float] = {}  # Track file modification times
+
+    # -------------------------------------------------------------------------
+    # CACHE MANAGEMENT
+    # -------------------------------------------------------------------------
+
+    def _load_cache(self) -> bool:
+        """Load cached index if available and valid. Returns True if cache was used."""
+        if not self.cache_file.exists():
+            return False
+
+        try:
+            data = json.loads(self.cache_file.read_text(encoding="utf-8"))
+            cached_mtimes = data.get("mtimes", {})
+            cached_root = data.get("root", "")
+
+            # Validate cache is for same root
+            if cached_root != str(self.root):
+                return False
+
+            # Check which files have changed
+            current_files = set()
+            for py_file in self.root.rglob("*.py"):
+                if self._should_ignore(py_file):
+                    continue
+                rel = py_file.relative_to(self.root).as_posix()
+                current_files.add(rel)
+
+            cached_files = set(cached_mtimes.keys())
+
+            # If file set is different, rebuild (simple heuristic)
+            if current_files != cached_files:
+                return False
+
+            # Check modification times
+            for rel in current_files:
+                filepath = self.root / rel
+                try:
+                    current_mtime = filepath.stat().st_mtime
+                    if cached_mtimes.get(rel, 0) != current_mtime:
+                        return False  # File changed, rebuild
+                except OSError:
+                    return False
+
+            # Cache is valid - restore state
+            self.files = data.get("files", {})
+            self.imports = {k: set(v) for k, v in data.get("imports", {}).items()}
+            self.classes = data.get("classes", {})
+            self.functions = data.get("functions", {})
+            self.module_index = data.get("module_index", {})
+            self._file_mtimes = cached_mtimes
+            self.total_files = data.get("total_files", 0)
+            self.total_lines = data.get("total_lines", 0)
+            self.index_time = data.get("index_time", 0)
+
+            # Rebuild keyword index from cached data
+            self._build_keyword_index()
+
+            if not self.quiet:
+                print(f"✓ Loaded index from cache ({self.total_files} files)")
+
+            return True
+
+        except Exception as e:
+            if not self.quiet:
+                print(f"⚠️  Cache load failed: {e}")
+            return False
+
+    def _save_cache(self) -> None:
+        """Save current index to cache file."""
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+            # Build mtimes dict
+            mtimes = {}
+            for rel in self.files.keys():
+                filepath = self.root / rel
+                try:
+                    mtimes[rel] = filepath.stat().st_mtime
+                except OSError:
+                    pass
+
+            data = {
+                "root": str(self.root),
+                "mtimes": mtimes,
+                "files": self.files,
+                "imports": {k: list(v) for k, v in self.imports.items()},
+                "classes": self.classes,
+                "functions": self.functions,
+                "module_index": self.module_index,
+                "total_files": self.total_files,
+                "total_lines": self.total_lines,
+                "index_time": self.index_time,
+                "cached_at": datetime.now().isoformat(),
+            }
+
+            tmp = self.cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(self.cache_file)
+
+        except Exception as e:
+            if not self.quiet:
+                print(f"⚠️  Cache save failed: {e}")
+
+    def invalidate_cache(self) -> None:
+        """Force invalidate the cache."""
+        try:
+            if self.cache_file.exists():
+                self.cache_file.unlink()
+            if not self.quiet:
+                print("✓ Index cache invalidated")
+        except Exception:
+            pass
+
     # -------------------------------------------------------------------------
     # PUBLIC API
     # -------------------------------------------------------------------------
 
-    def index(self) -> None:
+    def index(self, force: bool = False) -> None:
         """
         Walk the entire code tree and index each Python file found.
         Safe against:
@@ -73,7 +190,14 @@ class CodebaseIndexer:
             • unreadable dirs
             • syntax errors
             • huge files
+
+        Args:
+            force: If True, skip cache and rebuild from scratch.
         """
+        # Try to load from cache first (unless forced)
+        if not force and self._load_cache():
+            return  # Cache hit - we're done
+
         start = datetime.now()
 
         # Reset structures
@@ -102,6 +226,9 @@ class CodebaseIndexer:
 
         # Build keyword index LAST
         self._build_keyword_index()
+
+        # Save to cache for next time
+        self._save_cache()
 
     def find_relevant_files(self, query: str, max_files: int = 10) -> List[str]:
         """

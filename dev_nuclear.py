@@ -108,11 +108,16 @@ class DevNuclearAgent:
         self.grid = grid or MemoryGrid(str(self.root), quiet=quiet)
 
         # ForgeAgent – handles context, LLM, patches, simulation, apply, memory logging
-        # We pass the underlying ProjectMemory from the grid for shared learning.
+        # We pass shared analyzers from the grid for cluster mode performance
         self.forge = ForgeAgent(
             project_root=str(self.root),
             project_memory=self.grid.memory,
             quiet=quiet,
+            # Share analyzers from grid to avoid duplicate initialization
+            shared_indexer=self.grid.indexer,
+            shared_oracle=self.grid.oracle,
+            shared_temporal=self.grid.temporal,
+            shared_impact=self.grid.impact,
         )
 
         # Strategy config

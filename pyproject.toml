@@ -12,3 +12,10 @@ dependencies = [
 
 [project.scripts]
 sovr = "app.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["app*", "sovr_core*", "gui*"]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

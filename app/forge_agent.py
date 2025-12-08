@@ -59,6 +59,11 @@ class ForgeAgent:
         project_root: str = ".",
         project_memory: Optional[ProjectMemory] = None,
         quiet: bool = True,
+        # Shared analyzers for cluster mode performance
+        shared_indexer=None,
+        shared_oracle=None,
+        shared_temporal=None,
+        shared_impact=None,
     ):
         self.root = Path(project_root).resolve()
         self.quiet = quiet
@@ -69,29 +74,41 @@ class ForgeAgent:
         # LLM Session
         self.llm = LLMSession()
 
-        # Indexer for context retrieval
-        self.indexer = CodebaseIndexer(self.root, quiet=True)
-        self.indexer.index()
+        # Indexer for context retrieval (use shared if provided)
+        if shared_indexer:
+            self.indexer = shared_indexer
+        else:
+            self.indexer = CodebaseIndexer(self.root, quiet=True)
+            self.indexer.index()
 
-        # Temporal & Oracle (safe failures)
-        try:
-            from app.temporal_inteligence import TemporalIntelligence
-            self.temporal = TemporalIntelligence(self.root)
-        except Exception:
-            self.temporal = None
+        # Temporal & Oracle (use shared if provided, else safe init)
+        if shared_temporal:
+            self.temporal = shared_temporal
+        else:
+            try:
+                from app.temporal_inteligence import TemporalIntelligence
+                self.temporal = TemporalIntelligence(self.root)
+            except Exception:
+                self.temporal = None
 
-        try:
-            from app.oracle_analyzer import OracleAnalyzer
-            self.oracle = OracleAnalyzer(self.root)
-        except Exception:
-            self.oracle = None
+        if shared_oracle:
+            self.oracle = shared_oracle
+        else:
+            try:
+                from app.oracle_analyzer import OracleAnalyzer
+                self.oracle = OracleAnalyzer(self.root)
+            except Exception:
+                self.oracle = None
 
-        # Impact Analyzer (optional)
-        try:
-            from app.impact_analyzer import ImpactAnalyzer
-            self.impact = ImpactAnalyzer(self.root, self.indexer)
-        except Exception:
-            self.impact = None
+        # Impact Analyzer (use shared if provided)
+        if shared_impact:
+            self.impact = shared_impact
+        else:
+            try:
+                from app.impact_analyzer import ImpactAnalyzer
+                self.impact = ImpactAnalyzer(self.root, self.indexer)
+            except Exception:
+                self.impact = None
 
         # Execution Simulator
         self.simulator = ExecutionSimulator(
@@ -126,8 +143,12 @@ class ForgeAgent:
         patch_text = self._call_llm(task, context)
         patch_set = self.parser.parse_patch_text(patch_text)
 
-        if not patch_set:
-            return {"success": False, "error": "No valid patches returned"}
+        if not patch_set or not patch_set.is_valid():
+            return {
+                "success": False,
+                "error": patch_set.errors[0] if patch_set and patch_set.errors else "No valid patches returned",
+                "patches": patch_set.as_dict() if patch_set else {},
+            }
 
         # SIMULATION
         simulation = self.simulator.simulate_patch(patch_set.as_dict())
@@ -136,6 +157,7 @@ class ForgeAgent:
             self._record_failure(task, patch_set, simulation)
             return {
                 "success": False,
+                "patches": patch_set.as_dict(),
                 "sandbox_output": simulation.test_output,
                 "warnings": simulation.warnings,
                 "errors": simulation.errors,
@@ -148,11 +170,16 @@ class ForgeAgent:
             self._record_success(task, patch_set, simulation)
             return {
                 "success": True,
+                "patches": patch_set.as_dict(),
                 "oracle": simulation.oracle_impact,
                 "temporal": simulation.temporal_score,
             }
         else:
-            return {"success": False, "error": "Patch application failed"}
+            return {
+                "success": False,
+                "patches": patch_set.as_dict(),
+                "error": "Patch application failed",
+            }
 
     # ==========================================================================
     # CONTEXT GENERATION

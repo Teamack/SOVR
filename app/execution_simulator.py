@@ -46,10 +46,15 @@ class SimulationResult:
     errors: List[str]
     warnings: List[str]
     test_output: str
+    applied_patches: Dict[str, str] = None  # Track what was actually patched
     oracle_impact: Optional[Dict[str, float]] = None
     temporal_score: Optional[int] = None
     performance_delta: Optional[float] = None
     sandbox_path: Optional[str] = None  # for debugging only when quiet=False
+
+    def __post_init__(self):
+        if self.applied_patches is None:
+            self.applied_patches = {}
 
 
 # ======================================================================
@@ -89,14 +94,46 @@ class ExecutionSimulator:
         base = tempfile.mkdtemp(prefix="sovr_sandbox_")
         sandbox = Path(base)
 
-        # Copy *entire* project folder including nested dirs
+        # Extended ignore patterns for faster sandbox creation
+        ignore_patterns = shutil.ignore_patterns(
+            "__pycache__",
+            ".git",
+            ".devforge",
+            ".venv",
+            "venv",
+            "env",
+            "*.pyc",
+            "*.pyo",
+            "*.egg-info",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".coverage",
+            "htmlcov",
+            "dist",
+            "build",
+            ".eggs",
+            "*.so",
+            "*.dll",
+            "node_modules",
+            ".tox",
+            ".nox",
+        )
+
+        # Try hardlink-based copy first (much faster), fall back to regular copy
+        def copy_with_hardlink(src, dst):
+            """Try hardlink first, fall back to copy."""
+            try:
+                os.link(src, dst)
+            except (OSError, NotImplementedError):
+                shutil.copy2(src, dst)
+
+        # Copy project folder with optimizations
         shutil.copytree(
             self.root,
             sandbox,
             dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns(
-                "__pycache__", ".git", ".devforge", ".venv", "venv", "env", "*.pyc"
-            ),
+            ignore=ignore_patterns,
+            copy_function=copy_with_hardlink,
         )
 
         self.sandbox = sandbox
@@ -202,6 +239,7 @@ class ExecutionSimulator:
                 errors=[f"Failed to create sandbox: {e}"],
                 warnings=[],
                 test_output="",
+                applied_patches={},
             )
 
         # ---------------------------
@@ -216,6 +254,7 @@ class ExecutionSimulator:
                 errors=[str(e)],
                 warnings=[],
                 test_output="",
+                applied_patches=patch,  # Include attempted patches for debugging
             )
 
         # ---------------------------
@@ -285,6 +324,7 @@ class ExecutionSimulator:
             errors=[] if ok else [test_output],
             warnings=warnings,
             test_output=test_output,
+            applied_patches=patch,
             oracle_impact=oracle_report,
             temporal_score=temporal_score,
             performance_delta=None,

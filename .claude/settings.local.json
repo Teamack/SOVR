@@ -4,7 +4,11 @@
       "Bash(powershell -Command \"Get-Content SOVR_SYSTEM_REPAIR.json | Select-Object -Last 100\")",
       "Bash(timeout 5 python:*)",
       "Bash(timeout 10 python:*)",
-      "Bash(timeout 30 python:*)"
+      "Bash(timeout 30 python:*)",
+      "Bash(python:*)",
+      "Bash(pip install:*)",
+      "Bash(sovr --help:*)",
+      "Bash(sovr:*)"
     ],
     "deny": [],
     "ask": []

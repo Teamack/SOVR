@@ -127,21 +127,27 @@ class MemoryGrid:
         try:
             from app.project_memory import ProjectMemory  # type: ignore
             return ProjectMemory(self.root)
-        except Exception:
+        except Exception as e:
+            if not self.quiet:
+                print(f"[WARN] ProjectMemory init failed: {e}")
             return None
 
     def _safe_init_temporal(self):
         try:
             from app.temporal_inteligence import TemporalIntelligence  # type: ignore
             return TemporalIntelligence(self.root)
-        except Exception:
+        except Exception as e:
+            if not self.quiet:
+                print(f"[WARN] TemporalIntelligence init failed: {e}")
             return None
 
     def _safe_init_oracle(self):
         try:
             from app.oracle_analyzer import OracleAnalyzer  # type: ignore
             return OracleAnalyzer(self.root)
-        except Exception:
+        except Exception as e:
+            if not self.quiet:
+                print(f"[WARN] OracleAnalyzer init failed: {e}")
             return None
 
     def _safe_init_impact(self, indexer):
@@ -155,7 +161,9 @@ class MemoryGrid:
                 memory=self.memory,
                 quiet=True,
             )
-        except Exception:
+        except Exception as e:
+            if not self.quiet:
+                print(f"[WARN] ImpactAnalyzer init failed: {e}")
             return None
 
     def _safe_init_indexer(self):
@@ -164,7 +172,9 @@ class MemoryGrid:
             idx = CodebaseIndexer(str(self.root), quiet=True)
             idx.index()
             return idx
-        except Exception:
+        except Exception as e:
+            if not self.quiet:
+                print(f"[WARN] CodebaseIndexer init failed: {e}")
             return None
 
     # ==================================================================
