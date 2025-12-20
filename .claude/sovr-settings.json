@@ -1,0 +1,60 @@
+{
+  "$schema": "https://raw.githubusercontent.com/yourusername/sovr/main/schemas/sovr-settings.schema.json",
+  "description": "SOVR Learning Extension settings for Claude Code",
+
+  "learning_enabled": true,
+  "inject_context_automatically": true,
+
+  "constitutional_mode": "strict",
+  "quiet_mode": true,
+
+  "local_models": {
+    "embedder": "sentence-transformers/all-MiniLM-L6-v2",
+    "generator": "ollama:codellama",
+    "fallback_to_cloud": false
+  },
+
+  "memory": {
+    "path": ".devforge",
+    "max_event_age_days": 365,
+    "pattern_confidence_threshold": 0.6,
+    "semantic_search_enabled": true
+  },
+
+  "context_injection": {
+    "max_patterns_per_query": 5,
+    "min_pattern_relevance": 0.5,
+    "include_architectural_decisions": true,
+    "include_corrections": true
+  },
+
+  "observation": {
+    "track_file_reads": true,
+    "track_file_writes": true,
+    "track_file_edits": true,
+    "track_bash_commands": true,
+    "track_searches": true,
+    "batch_size": 10,
+    "batch_interval_seconds": 5
+  },
+
+  "mcp_server": {
+    "enabled": true,
+    "resources_enabled": true,
+    "tools_enabled": true,
+    "prompts_enabled": true
+  },
+
+  "performance": {
+    "background_learning": true,
+    "lazy_load_components": true,
+    "cache_embeddings": true,
+    "max_memory_mb": 512
+  },
+
+  "debug": {
+    "log_observations": false,
+    "log_pattern_extraction": false,
+    "verbose": false
+  }
+}

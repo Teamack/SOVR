@@ -11,6 +11,7 @@ An AI-powered development agent that generates, simulates, validates, and applie
 - **Oracle Analyzer** - Proactive health scoring and issue detection
 - **Impact Analyzer** - Risk assessment based on dependencies and churn
 - **Multi-Agent Debate** - Architectural decisions through structured debate
+- **Claude Code Extension** - Passive learning extension that makes Claude Code smarter over time
 
 ## Quick Start
 
@@ -18,8 +19,13 @@ An AI-powered development agent that generates, simulates, validates, and applie
 # Install
 pip install -e .
 
-# Run interactive mode
+# Run interactive mode (with awesome startup!)
 python -m app
+
+# Try different themes
+python -m app --theme hacker
+python -m app --theme cyber
+python -m app --theme random
 
 # Run with a task
 python dev_agent_coordinator.py "Add error handling to ForgeAgent"
@@ -27,6 +33,44 @@ python dev_agent_coordinator.py "Add error handling to ForgeAgent"
 # Run in cluster mode (A/B/C architecture)
 python dev_agent_coordinator.py --cluster "Refactor authentication"
 ```
+
+### 🎨 Startup Themes
+
+SOVR now has awesome visual themes for terminal startup:
+- **Hacker** - Matrix-style green with cascading effects
+- **Cyber** - Futuristic cyan with neural references
+- **Retro** - 80s magenta with vintage vibes
+- **Neon** - Vibrant randomized colors
+- **Minimal** - Clean and professional
+- **Random** - Surprise me!
+
+See [Startup Themes Guide](STARTUP_THEMES.md) for details.
+
+## Claude Code Extension (NEW!)
+
+SOVR can now act as a **passive learning extension** for Claude Code, learning from your development patterns and injecting relevant context automatically:
+
+```bash
+# Install the extension
+python install_claude_code_extension.py
+
+# Start Claude Code - SOVR learns from every action
+claude-code
+
+# Query learned patterns explicitly
+/sovr summary
+/sovr patterns
+/sovr query error handling
+```
+
+**What it does:**
+- Watches Claude Code work passively (no interference)
+- Learns code patterns, conventions, and fixes
+- Injects relevant context via MCP resources
+- Remembers architectural decisions
+- Finds similar past fixes automatically
+
+**See:** [Claude Code Integration Guide](CLAUDE_CODE_EXTENSION_QUICKSTART.md)
 
 ## Configuration
 
@@ -102,6 +146,9 @@ SOVR/
 
 ## Documentation
 
+- [Startup Themes Guide](STARTUP_THEMES.md) **← NEW!**
+- [Claude Code Extension - Quick Start](CLAUDE_CODE_EXTENSION_QUICKSTART.md) **← NEW!**
+- [Claude Code Extension - Full Guide](.claude/CLAUDE_CODE_INTEGRATION.md) **← NEW!**
 - [Nuclear Features Guide](docs/README_NUCLEAR.md)
 - [Migration Guide](docs/MIGRATION_GUIDE.md)
 - [Claude Code Instructions](.claude/CLAUDE.md)

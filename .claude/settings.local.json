@@ -12,5 +12,15 @@
     ],
     "deny": [],
     "ask": []
+  },
+  "mcpServers": {
+    "sovr-learning": {
+      "command": "python",
+      "args": [
+        "C:/Users/teamc/Documents/GitHub/SOVR_v_0.1.0/SOVR/sovr_mcp_server.py",
+        "C:/Users/teamc/Documents/GitHub/SOVR_v_0.1.0/SOVR"
+      ],
+      "env": {}
+    }
   }
 }

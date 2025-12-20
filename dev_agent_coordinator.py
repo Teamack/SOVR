@@ -323,6 +323,7 @@ def _print_json(data: Any):
 
 if __name__ == "__main__":
     import argparse
+    from app.startup_themes import show_startup
 
     parser = argparse.ArgumentParser(description="SOVR Dev Agent Coordinator v4.0")
     parser.add_argument(
@@ -341,12 +342,32 @@ if __name__ == "__main__":
         action="store_true",
         help="Attempt to run in cluster mode (A/B/C). Falls back to single-node on failure.",
     )
+    parser.add_argument(
+        "--theme",
+        type=str,
+        choices=["cyber", "minimal", "retro", "hacker", "neon", "random"],
+        default="cyber",
+        help="Startup theme (default: cyber)",
+    )
+    parser.add_argument(
+        "--no-banner",
+        action="store_true",
+        help="Skip the startup banner",
+    )
     args = parser.parse_args()
 
     task_text = " ".join(args.task).strip()
     if not task_text:
         print("Please provide a task description.")
         raise SystemExit(1)
+
+    # Show awesome startup banner
+    if not args.no_banner:
+        show_startup(
+            theme=args.theme,
+            project_root=Path(args.root).resolve(),
+            show_tips=False
+        )
 
     coord = DevAgentCoordinator(project_root=args.root, quiet=False)
     result = coord.run_task(task_text, cluster=args.cluster)
