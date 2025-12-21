@@ -299,11 +299,36 @@ SOVR/
 3. Implement `_call_<provider>()` method
 4. Update provider dispatch in `generate_patches()`
 
+## Claude Code Extension
+
+SOVR includes a passive learning extension for Claude Code that makes it smarter over time:
+
+### Components
+- **MCP Server** (`sovr_mcp_server.py`): Exposes learned patterns as MCP resources
+- **Observer** (`app/claude_code_observer.py`): Watches tool calls and extracts patterns
+- **Adapter** (`app/claude_code_adapter.py`): Lightweight interface (~512MB footprint)
+
+### Installation
+```bash
+python install_claude_code_extension.py
+```
+
+### Usage
+```bash
+/sovr summary       # Project overview
+/sovr patterns      # View learned patterns
+/sovr query <term>  # Search patterns
+```
+
+See: `docs/CLAUDE_CODE_EXTENSION_QUICKSTART.md`
+
 ## Version Information
 
-- Current Version: v0.1.0 (Model-3)
-- Python Requirement: >= 3.11
-- Key Dependencies: anthropic, openai, rich
+- **Current Version**: v0.1.0 (Model-3)
+- **Status**: AI Development Department Core
+- **Python Requirement**: >= 3.11
+- **Key Dependencies**: anthropic, openai, rich
+- **Platforms**: Windows, macOS, Linux
 
 ## Operational Notes
 
@@ -315,7 +340,14 @@ SOVR/
 
 ## Enterprise Evolution Vision
 
-SOVR is being developed toward an enterprise-grade, government-ready platform with the following strategic goals:
+SOVR is evolving from a development tool into a new software category: **AI Development Department (ADD)**.
+
+An ADD is a persistent, AI-staffed organizational unit that:
+- Performs software development under human direction
+- Accumulates institutional knowledge across projects
+- Operates continuously (24/7 without human presence)
+- Maintains full accountability through audit trails
+- Learns from every interaction
 
 ### Target Capabilities
 1. **OS-Level Integration**: Evolve into a standalone development environment or deep OS integration
@@ -340,4 +372,6 @@ Strategic decisions are made through the multi-agent debate system. See `.claude
 - Federated learning for org-wide knowledge without centralization
 - Institutional memory that survives personnel changes
 
-*Built by Teamack*
+---
+
+*Built by Teamack - SOVR v0.1.0 - The AI Development Department*

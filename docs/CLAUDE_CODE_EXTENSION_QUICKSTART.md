@@ -1,43 +1,32 @@
 # SOVR Learning Extension - Quick Start
 
-Transform SOVR into a passive learning system that makes Claude Code smarter with every interaction.
+<div align="center">
 
-## What Was Built
+**Transform SOVR into a passive learning system that makes Claude Code smarter with every interaction.**
 
-### Core Components
+</div>
 
-1. **MCP Server** (`sovr_mcp_server.py`)
-   - Exposes SOVR's learned patterns as MCP resources
-   - Provides tools for querying patterns and logging observations
-   - Offers prompts with project-specific learned context
+---
 
-2. **Lightweight Adapter** (`app/claude_code_adapter.py`)
-   - Minimal footprint interface (~512MB vs 4GB for full SOVR)
-   - Fast queries with lazy loading
-   - Passive learning without interference
+## Overview
 
-3. **Observer** (`app/claude_code_observer.py`)
-   - Watches Claude Code's tool calls
-   - Extracts patterns from actions
-   - Learns from: reads, writes, edits, bash commands, searches
+The SOVR Learning Extension turns your development workflow into a learning opportunity. Every file read, edit made, and command run becomes knowledge that improves future interactions.
 
-4. **Hooks** (`.claude/hooks/post-tool.{sh,bat}`)
-   - Called after every Claude Code tool invocation
-   - Triggers observer asynchronously
-   - Cross-platform (Unix + Windows)
+### What Was Built
 
-5. **Skill** (`.claude/skills/sovr.{sh,bat}`)
-   - Explicit `/sovr` command for pattern queries
-   - Commands: patterns, decisions, summary, query, similar
+| Component | Description |
+|-----------|-------------|
+| **MCP Server** | Exposes SOVR's learned patterns as MCP resources |
+| **Lightweight Adapter** | Minimal footprint interface (~512MB vs 4GB for full SOVR) |
+| **Observer** | Watches Claude Code's tool calls and extracts patterns |
+| **Hooks** | Cross-platform hooks that trigger learning asynchronously |
+| **Skill** | `/sovr` command for explicit pattern queries |
 
-6. **Settings** (`.claude/sovr-settings.json`)
-   - Configuration for learning, memory, context injection
-   - Performance tuning options
-   - Privacy and safety controls
+---
 
 ## Installation
 
-### Automated
+### Automated (Recommended)
 
 ```bash
 python install_claude_code_extension.py
@@ -52,6 +41,7 @@ This will:
 ### Manual
 
 1. **Add MCP server to `.claude/settings.local.json`**:
+
    ```json
    {
      "mcpServers": {
@@ -67,16 +57,20 @@ This will:
    ```
 
 2. **Make scripts executable** (Unix):
+
    ```bash
    chmod +x .claude/hooks/post-tool.sh
    chmod +x .claude/skills/sovr.sh
    ```
 
 3. **Initialize memory**:
+
    ```bash
    mkdir -p .devforge/events
    mkdir -p .devforge/claude_code_observations
    ```
+
+---
 
 ## Usage
 
@@ -97,33 +91,31 @@ Should show `sovr-learning` in the list.
 ### Use the /sovr Skill
 
 ```
-You: /sovr summary
-You: /sovr patterns
-You: /sovr query error handling
-You: /sovr similar "KeyError in authenticate()"
+You: /sovr summary              # Project overview
+You: /sovr patterns             # View learned patterns
+You: /sovr query error handling # Search patterns
+You: /sovr similar "KeyError in authenticate()"  # Find past fixes
 ```
 
 ### Automatic Learning
 
-Just code normally! SOVR learns from:
-- Files Claude reads (context preferences)
-- Code Claude writes (patterns)
-- Edits Claude makes (refactoring patterns)
-- Commands Claude runs (workflows)
-- Searches Claude performs (navigation patterns)
+Just code normally. SOVR learns from:
 
-### Automatic Context Injection
+| Action | What's Learned |
+|--------|----------------|
+| Files Claude reads | Context preferences |
+| Code Claude writes | Code patterns |
+| Edits Claude makes | Refactoring patterns |
+| Commands Claude runs | Workflow patterns |
+| Searches Claude performs | Navigation patterns |
 
-Claude Code automatically queries SOVR's MCP resources when:
-- Working on a file with learned patterns
-- Fixing errors similar to past fixes
-- Implementing features with established conventions
+---
 
 ## What Gets Learned
 
 ### Code Patterns
 - Error handling (`try/except` styles)
-- Type hints
+- Type hints and annotations
 - Logging approaches
 - Docstring conventions
 - Async/await usage
@@ -140,34 +132,47 @@ Claude Code automatically queries SOVR's MCP resources when:
 - Git workflows
 
 ### Architectural Knowledge
-- Design decisions
-- Trade-offs
-- Conventions
+- Design decisions and rationale
+- Trade-offs considered
+- Project conventions
 - Common pitfalls
+
+---
 
 ## Architecture
 
 ```
 Claude Code Session
-       ↓
+       │
+       ▼
    Tool Call (Read/Write/Edit/Bash)
-       ↓
+       │
+       ▼
  [post-tool hook]
-       ↓
+       │
+       ▼
  ClaudeCodeObserver
-       ↓
+       │
+       ▼
  LightweightSOVR
-       ↓
+       │
+       ▼
  ProjectMemory (.devforge/events/)
-       ↓
+       │
+       ▼
 [Background: Pattern Extraction]
-       ↓
+       │
+       ▼
  MemoryGrid (.devforge/memory.json)
-       ↓
+       │
+       ▼
 [Available via MCP Resources]
-       ↓
+       │
+       ▼
 Claude queries patterns → Context-aware generation
 ```
+
+---
 
 ## Memory Structure
 
@@ -183,6 +188,8 @@ Claude queries patterns → Context-aware generation
 └── semantic_cache/              # Fast search index
     └── semantic_index.json
 ```
+
+---
 
 ## Configuration
 
@@ -211,6 +218,8 @@ Edit `.claude/sovr-settings.json`:
 }
 ```
 
+---
+
 ## Testing
 
 ### Test MCP Server
@@ -233,6 +242,7 @@ export TOOL_RESULT='{"output": "content"}'
 ```
 
 Check logs:
+
 ```bash
 ls .devforge/claude_code_observations/
 # Should see .jsonl file with today's date
@@ -244,6 +254,8 @@ ls .devforge/claude_code_observations/
 .claude/skills/sovr.sh summary
 .claude/skills/sovr.sh patterns
 ```
+
+---
 
 ## Troubleshooting
 
@@ -262,6 +274,7 @@ ls .devforge/claude_code_observations/
 ### Performance Issues
 
 Reduce memory in settings:
+
 ```json
 {
   "performance": {
@@ -271,15 +284,20 @@ Reduce memory in settings:
 }
 ```
 
+---
+
 ## Privacy & Safety
 
 ### Constitutional Firewall
 
 All learning goes through PII/safety checks:
-- ✓ API keys, passwords → **BLOCKED**
-- ✓ Email, IP addresses → **SCRUBBED**
-- ✓ Unsafe code patterns → **BLOCKED**
-- ✓ Code patterns → **LEARNED**
+
+| Data Type | Action |
+|-----------|--------|
+| API keys, passwords | **BLOCKED** |
+| Email, IP addresses | **SCRUBBED** |
+| Unsafe code patterns | **BLOCKED** |
+| Code patterns | **LEARNED** |
 
 ### Local-First
 
@@ -287,12 +305,7 @@ All learning goes through PII/safety checks:
 - No data sent to cloud
 - Works in air-gapped environments
 
-## What's Next
-
-1. **Use Claude Code normally** - SOVR learns passively
-2. **Check what's learned**: `.devforge/memory.json`
-3. **Query patterns**: `/sovr patterns`
-4. **Customize**: `.claude/sovr-settings.json`
+---
 
 ## Files Created
 
@@ -307,12 +320,21 @@ All learning goes through PII/safety checks:
 | `.claude/CLAUDE_CODE_INTEGRATION.md` | Full documentation |
 | `install_claude_code_extension.py` | Automated installer |
 
+---
+
 ## Documentation
 
-- **Full Guide**: `.claude/CLAUDE_CODE_INTEGRATION.md`
-- **SOVR Core**: `.claude/CLAUDE.md`
-- **Architecture**: `.claude/ARCHITECTURE.md`
+- **Full Guide**: [.claude/CLAUDE_CODE_INTEGRATION.md](../.claude/CLAUDE_CODE_INTEGRATION.md)
+- **SOVR Core**: [.claude/CLAUDE.md](../.claude/CLAUDE.md)
+- **Architecture**: [.claude/ARCHITECTURE.md](../.claude/ARCHITECTURE.md)
+- **Constitution**: [CONSTITUTION.md](CONSTITUTION.md)
 
 ---
 
+<div align="center">
+
 **Built by Teamack** | SOVR v0.1.0 Learning Extension
+
+![Teamack](Teamack.png)
+
+</div>
