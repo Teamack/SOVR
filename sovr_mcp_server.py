@@ -400,12 +400,13 @@ async def main():
 
     print(f"SOVR MCP Server started", file=sys.stderr)
     print(f"Project root: {root_path}", file=sys.stderr)
+    print(f"Adapter initialized: {sovr_adapter is not None}", file=sys.stderr)
 
-    # Run server using stdio transport
-    async with stdio_server() as (read_stream, write_stream):
+    # Run server using stdio transport (simplified API)
+    async with stdio_server() as streams:
         await server.run(
-            read_stream,
-            write_stream,
+            streams[0],
+            streams[1],
             server.create_initialization_options()
         )
 

@@ -8,7 +8,10 @@
       "Bash(python:*)",
       "Bash(pip install:*)",
       "Bash(sovr --help:*)",
-      "Bash(sovr:*)"
+      "Bash(sovr:*)",
+      "Bash(taskkill:*)",
+      "Bash(pip show:*)",
+      "Bash(claude mcp list:*)"
     ],
     "deny": [],
     "ask": []

@@ -50,8 +50,10 @@ class LightweightSOVR:
             try:
                 from app.project_memory import ProjectMemory
                 self._memory = ProjectMemory(
-                    project_root=self.project_root,
-                    quiet=self.quiet
+                    project_root=str(self.project_root),
+                    semantic_indexer=self.semantic_indexer,
+                    strict_schema=False,  # Allow flexible schemas for learning
+                    enable_pii_scrub=True
                 )
             except Exception as e:
                 if not self.quiet:
@@ -67,8 +69,13 @@ class LightweightSOVR:
             try:
                 from app.memory.memory_grid import MemoryGrid
                 self._grid = MemoryGrid(
-                    memory_store=self.memory,
-                    project_root=self.project_root
+                    project_root=str(self.project_root),
+                    project_memory=self.memory,
+                    temporal=None,  # Optional components
+                    oracle=None,
+                    impact=None,
+                    indexer=self.semantic_indexer,
+                    quiet=self.quiet
                 )
             except Exception as e:
                 if not self.quiet:

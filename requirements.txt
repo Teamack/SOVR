@@ -1,0 +1,26 @@
+# SOVR v1.0.0 Dependencies
+# Python >= 3.11 required
+
+# LLM Providers
+anthropic>=0.39.0
+openai>=1.0.0
+mistralai>=1.0.0
+
+# HTTP & API
+requests>=2.31.0
+
+# Environment & Configuration
+python-dotenv>=1.0.0
+
+# Terminal UI
+rich>=13.0.0
+
+# Claude Code Integration (MCP)
+mcp>=1.0.0
+
+# Development & Testing
+pytest>=7.4.0
+pytest-cov>=4.1.0
+
+# Optional: Local LLM support (Ollama)
+# ollama  # Install separately if needed
