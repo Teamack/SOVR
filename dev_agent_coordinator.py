@@ -321,7 +321,7 @@ def _print_json(data: Any):
     print(json.dumps(data, indent=2, default=str))
 
 
-if __name__ == "__main__":
+def main():
     import argparse
     from app.startup_themes import show_startup
 
@@ -387,3 +387,7 @@ if __name__ == "__main__":
             for nr in result.node_results
         ],
     })
+
+
+if __name__ == "__main__":
+    main()
